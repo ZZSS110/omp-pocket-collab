@@ -1,0 +1,22 @@
+{
+  "name": "omp-mobile-workspace",
+  "version": "0.9.3",
+  "private": true,
+  "workspaces": [
+    "daemon",
+    "app",
+    "app/vendor/dsh-remote/*"
+  ],
+  "scripts": {
+    "daemon": "node daemon/src/server.mjs",
+    "test": "npm test -w omp-mobile && npm test -w @omp-mobile/app",
+    "typecheck": "npm run typecheck -w @omp-mobile/app",
+    "test:cooperative": "node --test integration/*.test.mjs"
+  },
+  "omp": {
+    "extensions": [
+      "./daemon/src/omp-extension.mjs",
+      "./omp-live-extension/index.mjs"
+    ]
+  }
+}

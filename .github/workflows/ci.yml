@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# OMP Pocket Collab fork: replaced upstream tag/publish automation. Importing/pushing this
+# source, opening a PR, and creating a tag never start a job or publish an artifact.
+name: Verify OMP Pocket Collab (manual)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: App, daemon and live-session acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - name: Require working private Unix sockets
+        env:
+          OMP_LIVE_REQUIRE_UNIX: "1"
+        run: |
+          node --test daemon/test/cooperative-live.test.mjs omp-live-extension/test/*.test.mjs
+          npm run test:cooperative

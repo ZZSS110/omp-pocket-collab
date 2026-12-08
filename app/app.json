@@ -1,0 +1,136 @@
+{
+  "expo": {
+    "name": "OMP Pocket Collab",
+    "slug": "omp-pocket-collab",
+    "scheme": "omp-pocket-collab",
+    "version": "0.9.3",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "platforms": [
+      "android",
+      "ios"
+    ],
+    "android": {
+      "package": "dev.omppocket.collab",
+      "versionCode": 34,
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.POST_PROMOTED_NOTIFICATIONS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ],
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon/adaptive-foreground.png",
+        "backgroundImage": "./assets/icon/adaptive-background.png",
+        "monochromeImage": "./assets/icon/adaptive-monochrome.png"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "dev.omppocket.collab",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "plugins": [
+      "./plugins/withFontScaleChanges",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true,
+            "minSdkVersion": 31
+          }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "OMP Mobile uses the camera to scan the pairing QR code your computer shows.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-font",
+        {
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Geist",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/Geist-Regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "./assets/fonts/Geist-Medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "./assets/fonts/Geist-SemiBold.ttf",
+                    "weight": 600
+                  }
+                ]
+              },
+              {
+                "fontFamily": "JetBrains Mono",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/JetBrainsMonoNL-Regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "./assets/fonts/JetBrainsMonoNL-Medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "./assets/fonts/JetBrainsMonoNL-SemiBold.ttf",
+                    "weight": 600
+                  }
+                ]
+              }
+            ]
+          },
+          "ios": {
+            "fonts": [
+              "./assets/fonts/Geist-Regular.ttf",
+              "./assets/fonts/Geist-Medium.ttf",
+              "./assets/fonts/Geist-SemiBold.ttf",
+              "./assets/fonts/JetBrainsMonoNL-Regular.ttf",
+              "./assets/fonts/JetBrainsMonoNL-Medium.ttf",
+              "./assets/fonts/JetBrainsMonoNL-SemiBold.ttf"
+            ]
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "OMP Mobile lets you attach photos to a message for oh-my-pi.",
+          "cameraPermission": "OMP Mobile uses the camera to scan the pairing QR code and to take photos you send to oh-my-pi.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/icon/adaptive-foreground.png",
+          "imageWidth": 200,
+          "backgroundColor": "#292545",
+          "dark": {
+            "image": "./assets/icon/adaptive-foreground.png",
+            "backgroundColor": "#292545"
+          }
+        }
+      ]
+    ],
+    "icon": "./assets/icon/icon.png"
+  }
+}
