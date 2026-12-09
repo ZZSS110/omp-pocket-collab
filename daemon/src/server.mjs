@@ -2,6 +2,7 @@
 import { isCooperativePath } from "./cooperative-live.mjs";
 import { approvalImages } from "./approval-media.mjs";
 import { approvalAnswer } from "./approvals.mjs";
+import { checkDefaultHistoryLayout } from "./history-layout.mjs";
 /**
  * omp-mobile daemon.
  *
@@ -1016,7 +1017,72 @@ class Daemon {
 
   async startRelay() {
     await new Promise((resolveListen) => this.tunnelServer.listen(0, "127.0.0.1", () => resolveListen()));
-    await this.relay.start();
+    // This is a separate host-owned loopback shuttle. Never change the existing
+    // OMP Mobile HTTPS relay or turn it into a native/raw WebSocket proxy.
+    let nativeLocal, nativeService;
+    try {
+      const { loadNativeCollabOwnerOptions } = await import("./native-collab-consent.mjs");
+      const pluginHost = process.env.OMP_POCKET_PLUGIN_HOST === "1";
+      const consent = loadNativeCollabOwnerOptions({
+        relayDir: this.options.relayDir ?? DEFAULT_RELAY_DIR,
+        ...(pluginHost ? {
+          serverUrl: this.relay.serverUrl,
+          activeDeviceIds: () => this.relay?.connections?.peerDeviceIds?.() ?? [],
+          channelBinding: peer => {
+            const ch=this.relay?.connections?.active?.get(peer.connectionId)?.channel;
+            if(!ch || ch.security?.protocol!=="Noise_IK_25519_ChaChaPoly_SHA256" ||
+               ch.security.connectionId!==peer.connectionId || ch.peerDeviceId!==peer.peerDeviceId) return null;
+            return {deviceId:ch.peerDeviceId,identityKey:ch.peerIdentityKey,membershipId:ch.security.membershipId};
+          },
+          refreshAccount: async () => {
+            // Trusted, daemon-local token refresh; no token or password is sent
+            // to the phone or accepted from a directory/Native call.
+            if (!this.relay?.connection?.isOnline?.()) return false;
+            await this.relay.api.refreshCredentials();
+            return true;
+          },
+        } : {}),
+      });
+      if (consent) {
+        // A missing/unrecognized generated encrypted sender leaves legacy
+        // cooperation available, but must never fall back for native frames.
+        await import("../vendor/dsh-remote-host-guarded.mjs");
+        const { startNativeCollabLocalRelay } = await import("./native-collab-local-relay.mjs");
+        const { createNativeCollabRoutes } = await import("./native-collab-routes.mjs");
+        nativeLocal = await startNativeCollabLocalRelay({port: consent.relayPort});
+        if (nativeLocal.origin !== consent.relayOrigin) throw new Error("unexpected relay origin");
+        const defaultHistoryLayout = () =>
+          pluginHost && process.env.OMP_POCKET_HISTORY_LAYOUT === "default-v1" &&
+          this.options.ompHome === DEFAULT_OMP_HOME && isAbsolute(this.options.omp ?? "") &&
+          checkDefaultHistoryLayout({home:homedir(),env:process.env});
+        this.defaultHistoryLayout = defaultHistoryLayout;
+        nativeService = createNativeCollabRoutes({
+          relayOrigin: consent.relayOrigin,
+          executable: this.options.omp ?? "omp",
+          policy: consent.policy,
+          ...(defaultHistoryLayout() ? {
+            history: {
+              root: join(this.options.ompHome ?? DEFAULT_OMP_HOME, "agent", "sessions"),
+              executable: this.options.omp,
+              layoutCurrent: defaultHistoryLayout,
+            },
+          } : {}),
+        });
+        this.relay = new RelayHost({...this.relay.options, nativeCollab: nativeService});
+        this.nativeLocal = nativeLocal;
+      }
+    } catch {
+      try { await nativeService?.stop(); } catch { /* Preserve existing relay. */ }
+      await nativeLocal?.stop().catch(() => undefined);
+      this.log("native Collab unavailable; existing Pocket relay remains enabled");
+    }
+    try {
+      await this.relay.start();
+    } catch (error) {
+      try { await nativeService?.stop(); } catch { /* Preserve existing relay. */ }
+      await nativeLocal?.stop().catch(() => undefined);
+      throw error;
+    }
   }
 
   /**
@@ -1106,7 +1172,9 @@ class Daemon {
         sessionCount: this.sessions.size,
         cwd: this.options.cwd,
         user: this.user || null,
-        features: [...FEATURES, ...(this.herdr === undefined ? [] : ["herdr"]),
+        features: [
+          ...(process.env.OMP_POCKET_PLUGIN_HOST === "1" ? FEATURES.filter(x => x !== "takeover") : FEATURES),
+          ...(this.herdr === undefined ? [] : ["herdr"]),
           ...(req.headers[RELAY_HEADER] === "1" ? ["cooperative-live-v1"] : [])],
       });
       return;
@@ -1133,6 +1201,17 @@ class Daemon {
         eventStreams: this.streams.size,
         lastPhone: this.lastPhone,
         relay: this.relay === undefined ? null : await this.relay.status(),
+        ...(process.env.OMP_POCKET_PLUGIN_HOST === "1" && req.headers[RELAY_HEADER] !== "1"
+          ? {
+              nativeReady: this.nativeLocal !== undefined, autoSessionSharingSupported: true,
+              ...(req.headers[RELAY_HEADER]===undefined && req.socket.localAddress==="127.0.0.1" &&
+                  req.socket.remoteAddress==="127.0.0.1" && req.headers.origin===undefined &&
+                  req.headers.cookie===undefined && req.headers["sec-fetch-site"]===undefined
+                ? {pocketLogout:this.relay?.pocketLogoutStatus?.()} : {}),
+              historySupported: this.nativeLocal !== undefined && this.defaultHistoryLayout?.() === true,
+              standingStatus: this.relay?.nativeCollab?.standingStatus?.() ?? "unavailable",
+              standingDiagnostics: this.relay?.nativeCollab?.standingDiagnostics?.(),
+            } : {}),
       });
       return;
     }
@@ -1200,6 +1279,10 @@ class Daemon {
       }
       const takeover = /^\/sessions\/([^/]+)\/takeover$/.exec(url.pathname);
       if (takeover !== null && req.method === "POST") {
+        if (process.env.OMP_POCKET_PLUGIN_HOST === "1") {
+          sendJson(res, 403, { error: "terminal_takeover_disabled" });
+          return;
+        }
         const body = await readBody(req);
         const device = typeof body.device === "string" && body.device.trim() !== "" ? body.device.trim().slice(0, 60) : DEFAULT_DEVICE;
         sendJson(res, 200, await this.takeOver(decodeURIComponent(takeover[1]), device));
@@ -1975,6 +2058,34 @@ class Daemon {
       sendJson(res, 403, { error: "relay control is local only" });
       return;
     }
+    const pluginHost=process.env.OMP_POCKET_PLUGIN_HOST==="1" && this.relay?.pocketOwned === true;
+    if(url.pathname==="/relay/pocket-logout"){
+      if(!pluginHost || req.socket.remoteAddress!=="127.0.0.1" || req.socket.localAddress!=="127.0.0.1" ||
+          req.headers.origin!==undefined || req.headers.cookie!==undefined || req.headers["sec-fetch-site"]!==undefined ||
+          req.method!=="POST" || url.search!==""){sendJson(res,403,{error:"owner_local_only"});return;}
+      try{
+        const b=await readBody(req,512);
+        if(!b || Object.keys(b).join(",")!=="ticket" || typeof b.ticket!=="string" || !/^[A-Za-z0-9_-]{43}$/.test(b.ticket)){
+          sendJson(res,400,{error:"invalid_confirmation"});return;}
+        const end=await this.relay.pocketChange("logout",()=>this.relay.pocketLogout(b.ticket));
+        if(!["none","out"].includes(end?.state))throw Error("logout_pending");
+        sendJson(res,200,{ok:true,state:end.state});
+      }catch(e){const code=["logout_changed","logout_busy"].includes(e?.code)?e.code:"logout_pending";
+        sendJson(res,code==="logout_pending"?503:409,{error:code});}
+      return;
+    }
+    // Serialize the plugin host's local account-mutating legacy endpoints, too.
+    // Reading /status never starts, resumes, pairs, or sends anything upstream.
+    if(pluginHost){
+      const k=url.pathname==="/relay/login"?"login":url.pathname==="/relay/logout"?"legacy-logout":
+        url.pathname.startsWith("/relay/pair")?"pair":"owner";
+      try{return await this.relay.pocketChange(k,()=>this.handleRelayAction(req,res,url));}
+      catch{sendJson(res,409,{error:"owner_action_busy_or_signed_out"});return;}
+    }
+    return await this.handleRelayAction(req,res,url);
+  }
+
+  async handleRelayAction(req,res,url) {
     // Turning the relay on is the one call a daemon without it answers.
     if (url.pathname === "/relay/enable" && req.method === "POST") {
       const body = await readBody(req);
@@ -2029,6 +2140,7 @@ class Daemon {
         const body = await readBody(req);
         // A one-time code a signed-in phone made: this computer joins that account, no password here.
         if (typeof body.code === "string") {
+          if(this.relay.pocketBlocked){sendJson(res,409,{error:"use_explicit_account_login"});return;}
           const code = hostCode(body.code);
           if (code === undefined) {
             sendJson(res, 400, { error: "the code is 8 letters and digits, like K7QM-4XPA" });
@@ -2134,6 +2246,7 @@ class Daemon {
     const stuck = outcomes.filter((outcome) => outcome === "running").length;
     if (stuck > 0) console.error(`omp-mobile: ${stuck} omp process(es) ignored SIGINT and SIGTERM and are still running`);
     await this.relay?.close();
+    await this.nativeLocal?.stop();
     this.herdr?.close();
     this.wsServer.close();
     this.tunnelServer?.close();

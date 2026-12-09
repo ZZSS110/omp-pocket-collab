@@ -19,6 +19,12 @@ import { request as httpRequest } from "node:http";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocket } from "ws";
 import { CooperativeLive, isCooperativePath } from "./cooperative-live.mjs";
+import { dirname, join } from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+import { pocketLogoutFiles, fencedCredentialStore } from "./pocket-owner-logout.mjs";
+import { clearPocketAccessOnSignout, revokeNativeTrustedPhoneForRelay } from "./native-collab-consent.mjs";
+import { isNativeCollabRoutes, isNativeCollabMethod, isNativeOnlyPath,
+  guardNativeCollabResponse, nativeRpcError } from "./native-collab-routes.mjs";
 import {
   ConnectionController,
   HostPairing,
@@ -59,6 +65,7 @@ function tunnelPath(value) {
     throw new TunnelError("INVALID_MESSAGE", "Invalid path.");
   }
   const url = new URL(value, "http://tunnel");
+  if (isNativeOnlyPath(url.pathname)) throw new TunnelError("METHOD_NOT_ALLOWED", "Native Collab requires its paired, room-scoped RPC.");
   if (url.pathname === "/relay" || url.pathname.startsWith("/relay/")) throw new TunnelError("METHOD_NOT_ALLOWED", "Relay control is local only.");
   return url;
 }
@@ -70,14 +77,19 @@ function tunnelPath(value) {
  */
 export function createTunnelRouter(target, send, trusted) {
   // `trusted` is supplied only by the host's verified Noise ConnectionController.
-  const live = trusted?.cooperative?.connect(trusted.peer) ?? null;
+  const current = () => !trusted?.current || trusted.current() === true;
+  const live = current() ? trusted?.cooperative?.connect(trusted.peer) ?? null : null;
+  // An old sender silently ignores a second argument. Native content/grants must
+  // NEVER use it. Only the patched, pinned Noise controller marks this callback.
+  const native = current() && send.supportsRoomGuard === true && isNativeCollabRoutes(trusted?.nativeCollab)
+    ? trusted.nativeCollab.connect(trusted.peer, send) : null;
   let closed = false;
   /** @type {Map<string, {close(): void, socket?: WebSocket}>} */
   const handles = new Map();
   let out = Promise.resolve();
   /** Events go out in order; a failed send (the phone left) ends the handle. */
   const emit = (data) => {
-    out = out.then(() => send(createEvent("omp.data", data))).catch(() => handles.get(data.id)?.close());
+    out = out.then(() => !closed && current() ? send(createEvent("omp.data", data)) : undefined).catch(() => handles.get(data.id)?.close());
     return out;
   };
   const claim = (id) => {
@@ -247,10 +259,35 @@ export function createTunnelRouter(target, send, trusted) {
 
   return {
     async handle(message) {
+      if (closed || !current()) return createRpcError(message.id,"PERMISSION_DENIED","relay_signed_out");
       if (message.type !== "rpc.request") return createRpcError(message.id, "INVALID_MESSAGE", "Only RPC requests are accepted.");
       const { method, params } = message.payload ?? {};
+      if (isNativeCollabMethod(method)) {
+        if (closed || !native) return createRpcError(message.id, "CAPABILITY_NOT_SUPPORTED", "native_rpc_disabled");
+        try {
+          const { value, guard, preflight } = await native.call(method, params);
+          if (closed || !current() || !(preflight ?? guard)()) throw Object.assign(new Error("native_rpc_denied"), {code:"native_rpc_denied"});
+          // Controller consumes this LOCAL, non-serializable guard at final Noise send.
+          // Only the locally constructed, explicitly authorized archive preflight
+          // may skip the synchronous lease probe while parked in a send queue.
+          // Other RPC guards keep their full zero-argument behavior everywhere.
+          const isArchive = method === "omp.collab.history.list" || method === "omp.collab.history.read";
+          const delivery = isArchive && typeof preflight === "function" && typeof guard === "function"
+            ? Object.defineProperty(
+                phase => !closed && current() && (phase === Symbol.for("omp.pocket.native.send.queue") ? preflight() : guard()) === true,
+                Symbol.for("omp.pocket.native.send.phases"), { value: true },
+              )
+            : () => !closed && current() && guard();
+          return guardNativeCollabResponse(createRpcResponse(message.id,value), delivery);
+        } catch (e) {
+          const {code,message:reason}=nativeRpcError(e);
+          return createRpcError(message.id,code,reason);
+        }
+      }
       try {
-        return createRpcResponse(message.id, await call(method, params));
+        const result=await call(method, params);
+        if(closed || !current()) return createRpcError(message.id,"PERMISSION_DENIED","relay_signed_out");
+        return createRpcResponse(message.id,result);
       } catch (error) {
         const code = error instanceof TunnelError ? error.code : "HARNESS_UNAVAILABLE";
         return createRpcError(message.id, code, error instanceof Error ? error.message : String(error));
@@ -258,6 +295,7 @@ export function createTunnelRouter(target, send, trusted) {
     },
     closePeerStreams() {
       closed=true;
+      native?.close();
       for (const handle of [...handles.values()]) handle.close();
       return live?.close();
     },
@@ -290,6 +328,9 @@ export class RelayHost {
   constructor(options) {
     this.options = options;
     this.cooperative = new CooperativeLive();
+    // Local service explicitly constructed from host-owner policy, or disabled.
+    this.nativeCollab = isNativeCollabRoutes(options.nativeCollab) ? options.nativeCollab : null;
+    this.GuardedHostServerConnection = null;
     this.serverUrl = options.serverUrl.replace(/\/+$/, "");
     this.pairing = undefined;
     this.connection = undefined;
@@ -299,29 +340,87 @@ export class RelayHost {
     const { dir, name, log } = this.options;
     this.identities = new IdentityStore({ directory: dir });
     this.identity = await this.identities.loadOrCreate(name);
-    this.api = new HostServerApi(this.serverUrl, new ServerCredentialStore(this.identities.directory));
-    this.api.bindIdentity(this.identity);
+    // Plugin-owned hosts keep their account operations on the exact HTTPS
+    // origin the operator confirmed. Do not follow redirects with credentials.
+    const strict = process.env.OMP_POCKET_PLUGIN_HOST === "1";
+    const origin = strict ? new URL(this.serverUrl) : null;
+    const relayFetch = strict ? (input, init) => {
+      if (typeof input !== "string" || origin.protocol !== "https:" ||
+          origin.username || origin.password) throw new Error("invalid_relay_origin");
+      const target = new URL(input);
+      if (target.origin !== origin.origin || target.username || target.password)
+        throw new Error("invalid_relay_origin");
+      return fetch(target, { ...init, redirect: "error" });
+    } : undefined;
+    this.pocketOwned = strict;
+    this.pocketEpoch = randomUUID();
+    this.storage = new ServerCredentialStore(this.identities.directory);
+    this.newApi = () => {
+      this.pocketEpoch = randomUUID();
+      this.writer = strict ? fencedCredentialStore(this.storage) : null;
+      const api = new HostServerApi(this.serverUrl, this.writer?.store ?? this.storage, relayFetch);
+      api.bindIdentity(this.identity); return api;
+    };
+    this.api = this.newApi();
+    if (strict) {
+      this.ownerFiles = pocketLogoutFiles({dir:this.identities.directory,origin:this.serverUrl,identity:this.identity});
+      this.pocketBlocked = true; // Even a malformed/foreign marker must not resume a phone.
+      try { this.pocketBlocked = !!this.ownerFiles.marker(); } catch { /* local owner must repair */ }
+      if(this.pocketBlocked){ this.writer.freeze();this.api.close(); }
+    }
     const write = (level) => (line) => log(`relay ${level}: ${line}`);
     this.logger = new SafeLogger({ debug() {}, info: write("info"), warn: write("warn"), error: write("error") });
-    this.connections = new ConnectionController(
+    let Controller = ConnectionController, native = null;
+    this.GuardedHostServerConnection = null;
+    if (this.nativeCollab) {
+      try {
+        // The generated module patches BOTH the controller and actual Noise send
+        // queue. No native route at all if the verified artifact was not installed.
+        const guarded = await import("../vendor/dsh-remote-host-guarded.mjs");
+        if (typeof guarded.ConnectionController !== "function" || typeof guarded.HostServerConnection !== "function") throw Error("guard unavailable");
+        Controller = guarded.ConnectionController;
+        this.GuardedHostServerConnection = guarded.HostServerConnection;
+        native = this.nativeCollab;
+      } catch {
+        log("relay info: native collaboration disabled (guarded host transport unavailable)");
+      }
+    }
+    this.connections = new Controller(
       this.identities,
-      (peer, send) => createTunnelRouter({ port: this.options.port(), token: this.options.token }, send, {cooperative:this.cooperative,peer}),
+      (peer, send) => {
+        const epoch=this.pocketEpoch;
+        return createTunnelRouter({ port: this.options.port(), token: this.options.token }, send,
+          {cooperative:this.cooperative, peer, nativeCollab:native,
+           current:()=>!this.pocketOwned || !this.pocketBlocked && this.pocketEpoch===epoch});
+      },
       this.logger,
     );
     // Stored tokens are all a restart needs; without them the relay stays up
     // unpaired until an explicit `relay login` or anonymous pairing.
-    if (await this.api.hasStoredAuthorization()) this.connect();
+    if (!this.pocketBlocked && await this.api.hasStoredAuthorization()) this.connect();
   }
 
   /** Exchange the account password once for device tokens, then go online; the password is not kept. */
   async login(account, password) {
+    let previous;
+    if(this.pocketOwned && this.pocketBlocked){
+      previous=this.ownerFiles.allowExplicitLogin();
+      this.api=this.newApi();this.pocketBlocked=false;
+    }
+    this.nativeCollab?.disconnectAll();
     const { log } = this.options;
     log("relay info: logging in with account");
-    await this.api.authorizeWithAccount(this.identity, account, password, async () => {
+    try{await this.api.authorizeWithAccount(this.identity, account, password, async () => {
       const next = await this.identities.loadOrCreate(`${this.identity.name} (recovered)`);
       this.identity = next;
       return next;
-    });
+    });}catch(e){
+      if(previous){
+        this.pocketBlocked=true;await this.writer.freeze();this.api.close();
+        this.ownerFiles.restoreFailedLogin(previous);
+      }
+      throw e;
+    }
     this.connect();
   }
 
@@ -331,6 +430,7 @@ export class RelayHost {
    * No password is ever entered on this computer.
    */
   async loginWithCode(code) {
+    this.nativeCollab?.disconnectAll();
     this.options.log("relay info: joining an account with a one-time code");
     await this.api.authorizeHostWithCode(this.identity, code);
     this.connect();
@@ -338,6 +438,7 @@ export class RelayHost {
 
   /** Go (back) online with the device tokens a pairing left. */
   connect() {
+    if(this.pocketBlocked)return;
     this.cooperative.resume();
     if (this.connection !== undefined) {
       this.connection.reconnect();
@@ -350,7 +451,8 @@ export class RelayHost {
       rotatePinnedPeerKey: false,
       reconnect: { enabled: true, initialDelayMs: 2_000, maxDelayMs: 30_000, jitter: 0.2 },
     };
-    this.connection = new HostServerConnection(config, this.identity, this.identities, this.api, this.connections, this.logger);
+    const HostConnection = this.GuardedHostServerConnection ?? HostServerConnection;
+    this.connection = new HostConnection(config, this.identity, this.identities, this.api, this.connections, this.logger);
     this.connection.start();
   }
 
@@ -424,6 +526,14 @@ export class RelayHost {
   /** Revoke one phone: the server ends its membership; its connection closes now. */
   async revoke(deviceId) {
     // Invalidate active leases before the remote membership request can wait or fail.
+    // Persist the owner's standing-access revocation before an offline relay
+    // can delay or reject membership deletion. Detach on a local error too.
+    try {
+      if (process.env.OMP_POCKET_PLUGIN_HOST === "1")
+        revokeNativeTrustedPhoneForRelay({ relayDir: this.options.dir, deviceId });
+    } finally {
+      this.nativeCollab?.revoke(deviceId);
+    }
     await this.cooperative.revoke(deviceId);
     const { accessToken } = await this.api.authenticate();
     const response = await fetch(`${this.serverUrl}/api/v1/device-memberships/${encodeURIComponent(deviceId)}`, {
@@ -458,6 +568,71 @@ export class RelayHost {
    * server is exactly what may be unreachable or refusing this device.
    * @returns {Promise<string | undefined>}
    */
+  // Local-only descriptor. The opaque ticket pins this process, its current
+  // account incarnation and the observed operation state, not the access token.
+  pocketLogoutStatus() {
+    if(!this.pocketOwned || !this.ownerFiles)return;
+    try {
+      const m=this.ownerFiles.marker(), r=this.ownerFiles.record();
+      if(m && r && (m.tag!==r.tag||r.kind!=="account") || !m && this.pocketBlocked)
+        throw Error("inconsistent scope");
+      const state=m ? (m.phase==="out"&&!r?"out":"pending") : (r?.kind??"none");
+      const ticket=createHash("sha256").update(JSON.stringify([this.pocketEpoch,this.pocketNonce??null,state,m?.tag??r?.tag??null])).digest("base64url");
+      return {v:1,state,ticket};
+    }catch{return {v:1,state:"unavailable"};}
+  }
+
+  // Serialize owner account/QR mutations for the plugin process. Do not queue a
+  // user's earlier credential/confirmation behind a newer login incarnation.
+  async pocketChange(kind,fn) {
+    if(!this.pocketOwned)return await fn();
+    if(this.changing)throw Object.assign(Error("busy"),{status:409,code:"logout_busy"});
+    if(this.pocketBlocked && !["logout","login"].includes(kind))
+      throw Object.assign(Error("signout pending"),{status:409,code:"logout_pending"});
+    this.changing=true;
+    try{
+      // Invalidate stale owner confirmations on any possible enrollment change.
+      // Do not rotate a live peer epoch just to inspect pairing/account status.
+      if(kind==="login" || kind==="pair" || kind==="legacy-logout") this.pocketNonce=randomUUID();
+      return await fn();
+    }finally{this.changing=false;}
+  }
+
+  async pocketLogout(ticket) {
+    const p=this.pocketLogoutStatus();
+    if(!p?.ticket || typeof ticket!=="string" || ticket!==p.ticket ||
+      !["account","pending","out","none"].includes(p.state))
+      throw Object.assign(Error("host login changed"),{status:409,code:"logout_changed"});
+    if(["out","none"].includes(p.state))return p;
+    const f=this.ownerFiles,tag=f.marker()?.tag??f.record()?.tag;
+    let fenceProblem;
+    try{f.begin(tag);}catch(e){
+      // If the rename became visible but its fsync failed, still cut live
+      // phones off. Do not claim durable success or touch another enrollment.
+      if(f.marker()?.tag!==tag)throw e;fenceProblem=e;
+    }
+    this.pocketBlocked=true;this.pocketEpoch=randomUUID();
+    const writer=this.writer.freeze(); this.api.close();this.pairing?.close();
+    this.pairing=undefined;
+    this.nativeCollab?.disconnectAll(); // closes guarded leases/queued deliveries, not the owner rooms
+    const coop=this.cooperative.close(), link=this.connection, stop=link?.stop();
+    try{
+      // Always prioritize invalidating local authority, even if the relay is offline.
+      let accessProblem;
+      try {clearPocketAccessOnSignout({dir:join(dirname(this.identities.directory),"native-collab"),relayDir:this.identities.directory});}catch(e){accessProblem=e;}
+      const drained=await Promise.allSettled([writer,stop,coop]);
+      await this.connections.close();
+      if(drained.some(x=>x.status==="rejected")||link?.isOnline()||this.connections.connectionCount()!==0)
+        throw Error("link not confirmed detached");
+      this.connection=undefined;
+      // The DSH refresh lock additionally drains any shared in-flight rotation;
+      // old API objects cannot write to this or a later credential generation.
+      await this.storage.withRefreshLock(async()=>{f.clear(tag);if(!accessProblem&&!fenceProblem)f.finish(tag)});
+      if(accessProblem||fenceProblem)throw accessProblem??fenceProblem;
+      return this.pocketLogoutStatus();
+    }catch{throw Object.assign(Error("local sign-out incomplete; retry"),{status:503,code:"logout_pending"});}
+  }
+
   async storedAccount() {
     if (this.api === undefined || this.identity === undefined) return undefined;
     const stored = await this.api.store.load(this.api.baseUrl, this.identity.deviceId).catch(() => undefined);
@@ -473,6 +648,12 @@ export class RelayHost {
    * device) still ends in a signed-out daemon.
    */
   async logout() {
+    try {
+      if (process.env.OMP_POCKET_PLUGIN_HOST === "1")
+        revokeNativeTrustedPhoneForRelay({ relayDir: this.options.dir });
+    } finally {
+      this.nativeCollab?.disconnectAll();
+    }
     await this.cooperative.close();
     await this.connection?.stop().catch(() => undefined);
     await this.connections?.close().catch(()=>undefined);
@@ -483,6 +664,7 @@ export class RelayHost {
   }
 
   async close() {
+    this.nativeCollab?.stop();
     await this.cooperative.close();
     await this.connection?.stop().catch(() => undefined);
     await this.connections?.close().catch(() => undefined);

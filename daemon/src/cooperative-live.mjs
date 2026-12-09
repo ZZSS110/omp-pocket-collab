@@ -5,6 +5,8 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { timingSafeEqual } from "node:crypto";
+import { FreshSessions, isLifecyclePath, ownerAutoShareEnabled } from "./fresh-sessions.mjs";
+import { sanitizeActivity } from "./collab-activity-view.mjs";
 
 const instance = (value) =>
   typeof value === "string" && value.length === 32 && /^[a-f0-9]+$/.test(value);
@@ -50,6 +52,8 @@ const CODES = Object.freeze({
   invalid: 400,
   dropped: 409,
   unsupported: 501,
+  goal_disabled: 403,
+  goal_conflict: 409,
   unavailable: 503,
   limit: 429,
   missing: 404,
@@ -152,7 +156,7 @@ async function ipc(desc, op, args, isCurrent = () => true) {
       else ok(data);
     };
     const lost = () =>
-      finish(new Fault(op === "prompt" && sent ? "uncertain" : "gone"));
+      finish(new Fault((op === "prompt" || op === "goal-set" || op === "tool-approval") && sent ? "uncertain" : "gone"));
     const timer = setTimeout(lost, op === "info" ? 750 : 2500);
     socket.on("error", lost);
     socket.on("end", lost);
@@ -193,6 +197,22 @@ async function ipc(desc, op, args, isCurrent = () => true) {
       }
     });
   });
+}
+function readApprovalCards(input) {
+  if (!Array.isArray(input) || input.length > 8) return [];
+  const ids = new Set(), output = [];
+  for (const p of input) {
+    if (!plain(p) || !instance(p.id) || ids.has(p.id) ||
+        typeof p.tool !== "string" || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(p.tool) ||
+        typeof p.description !== "string" || !p.description.trim() ||
+        p.description.length > 4000 ||
+        /[\p{Cc}\p{Cf}]/u.test(p.description.replace(/[\t\n]/g, "")) ||
+        p.canAllowOnce !== true || p.canDeny !== true) continue;
+    ids.add(p.id);
+    output.push({ id:p.id, tool:p.tool, description:p.description,
+      canAllowOnce:true, canDeny:true });
+  }
+  return output;
 }
 function readBody(text, allowed) {
   if (typeof text !== "string" || Buffer.byteLength(text) > MAX_BODY)
@@ -255,8 +275,10 @@ export class CooperativeLive {
     directory = process.env.OMP_MOBILE_LIVE_DIR ||
       join(homedir(), ".omp-mobile", "live"),
     registry = unixRegistry,
+    lifecycle = new FreshSessions(join(homedir(), ".omp-mobile", "fresh"), { canPublish: ownerAutoShareEnabled }),
   } = {}) {
     this.registry = registry;
+    this.lifecycle = lifecycle;
     this.dir = isAbsolute(directory) ? resolve(directory) : directory;
     this.peers = new Set();
     this.blocked = new Set();
@@ -381,6 +403,11 @@ class Peer {
   async handle({ url, method, body, headers }) {
     try {
       this.assertLive();
+      if (isLifecyclePath(url.pathname)) {
+        return await this.owner.lifecycle.handle({
+          peerDeviceId: this.identity.peerId, isCurrent: () => this.current(), url, method, body,
+        });
+      }
       if (
         url.pathname === "/collab/live" &&
         method === "GET" &&
@@ -392,7 +419,7 @@ class Peer {
         return result(200, { version: 1, sessions });
       }
       const m =
-        /^\/collab\/live\/([a-f0-9]{32})\/(attach|snapshot|prompt|detach)$/.exec(
+        /^\/collab\/live\/([a-f0-9]{32})\/(attach|snapshot|prompt|goal-set|tool-approval|detach)$/.exec(
           url.pathname,
         );
       if (!m) deny("missing");
@@ -418,7 +445,11 @@ class Peer {
             ? ["generation", "access"]
             : op === "prompt"
               ? ["generation", "id", "text"]
-              : ["generation"],
+              : op === "goal-set"
+                ? ["generation", "id", "objective"]
+                : op === "tool-approval"
+                  ? ["generation", "id", "approvalId", "decision"]
+                  : ["generation"],
         );
         g = b.generation;
       }
@@ -504,6 +535,18 @@ class Peer {
         )
           deny("invalid");
       }
+      if (op === "goal-set") {
+        if (gr.access !== "prompt") deny("read_only");
+        if (!uuid(b.id) || typeof b.objective !== "string" || !b.objective.trim() ||
+            b.objective.length > 4000 || /[\u0000-\u001f\u007f]/u.test(b.objective)) deny("invalid");
+      }
+      const answer = op === "tool-approval";
+      if (answer) {
+        if (gr.access !== "prompt") deny("read_only");
+        if (!uuid(b.id) || !instance(b.approvalId) ||
+            (b.decision !== "once" && b.decision !== "deny")) deny("invalid");
+      }
+      const mutation = op === "prompt" || op === "goal-set" || answer;
       let data;
       try {
         data = await this.owner.registry.query(
@@ -513,22 +556,24 @@ class Peer {
             ...args,
             grant: gr.grant,
             ...(op === "prompt" ? { id: b.id, text: b.text } : {}),
+            ...(op === "goal-set" ? { id: b.id, objective: b.objective } : {}),
+            ...(answer ? { id: b.id, approvalId: b.approvalId, decision: b.decision } : {}),
           },
           current,
         );
       } catch (e) {
         if (["stale", "denied", "gone"].includes(e.code) && current())
           this.grants.delete(id);
-        if (e.code === "uncertain" && op === "prompt")
+        if (e.code === "uncertain" && mutation)
           return result(202, { version: 1, id: b.id, state: "unknown" });
         throw e;
       }
       if (!current()) deny("denied");
       gr.expires = Date.now() + LEASE_MS;
-      if (op === "prompt") {
+      if (mutation) {
         if (
           data.id !== b.id ||
-          !["accepted", "queued", "unknown"].includes(data.state)
+          !(answer ? ["accepted", "expired", "refused", "unknown"] : ["accepted", "queued", "unknown"]).includes(data.state)
         )
           return result(202, { version: 1, id: b.id, state: "unknown" });
         return result(202, { version: 1, id: b.id, state: data.state });
@@ -540,6 +585,7 @@ class Peer {
         data.access !== gr.access
       )
         deny("stale");
+      const activity = sanitizeActivity(data.activity);
       return result(200, {
         version: 1,
         instanceId: id,
@@ -549,6 +595,10 @@ class Peer {
         canSend: gr.access === "prompt",
         busy: data.busy !== false,
         messages: textMessages(data.messages),
+        ...(activity ? { activity } : {}),
+        ...(gr.access === "prompt" && data.canApprove === true
+          ? { canApprove: true, approvals: readApprovalCards(data.approvals) }
+          : {}),
       });
     } catch (e) {
       return failed(e instanceof Fault ? e.code : "unavailable");

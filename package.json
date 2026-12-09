@@ -1,22 +1,13 @@
 {
-  "name": "omp-mobile-workspace",
-  "version": "0.9.3",
+  "name": "omp-pocket",
+  "version": "0.6.0-beta.7",
+  "description": "OMP Pocket: the paired collaborative host plugin for OMP.",
   "private": true,
-  "workspaces": [
-    "daemon",
-    "app",
-    "app/vendor/dsh-remote/*"
-  ],
-  "scripts": {
-    "daemon": "node daemon/src/server.mjs",
-    "test": "npm test -w omp-mobile && npm test -w @omp-mobile/app",
-    "typecheck": "npm run typecheck -w @omp-mobile/app",
-    "test:cooperative": "node --test integration/*.test.mjs"
-  },
+  "type": "module",
+  "license": "Apache-2.0",
   "omp": {
     "extensions": [
-      "./daemon/src/omp-extension.mjs",
-      "./omp-live-extension/index.mjs"
+      "./omp-pocket-plugin/index.mjs"
     ]
   }
 }

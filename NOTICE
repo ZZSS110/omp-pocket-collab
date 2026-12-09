@@ -22,3 +22,5 @@ under the MIT License. See their LICENSE and SOURCE.json files.
 
 daemon/vendor/qrcode-generator.mjs is from qrcode-generator 2.0.4 (Copyright (c) 2009 Kazuhiko Arase)
 under the MIT License; see daemon/vendor/LICENSE.qrcode-generator.
+
+OMP Pocket host-only distribution. Android assets mentioned above are not included. The pinned DSH host bundle is also distributed with Pocket's room-lease delivery guards. Their implementation is covered by this package's Apache License; original DSH notices and MIT terms remain in daemon/vendor/LICENSE.dsh-remote.
