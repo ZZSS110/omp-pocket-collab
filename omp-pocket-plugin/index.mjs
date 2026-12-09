@@ -64,8 +64,10 @@ export function createPocketExtension({
     const history = createHistoryCommand({
       readConsent, setHistory,
       hostReady: async (ctx) => {
-        if(!checkDefaultHistoryLayout({home:homedir(),env:process.env,
-          sessionDir:ctx.sessionManager?.getSessionDir?.(),requireSessionDir:true}))return "layout";
+        // This authorizes the independently verified default archive. The
+        // open TUI may use --session-dir or a bucket that does not exist yet.
+        // Never infer or widen the archive scope from that active session.
+        if(!checkDefaultHistoryLayout({home:homedir(),env:process.env}))return "layout";
         const state = await hostStatus(ctx);
         return state?.running === true && state.historySupported === true;
       },

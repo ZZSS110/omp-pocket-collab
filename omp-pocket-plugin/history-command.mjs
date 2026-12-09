@@ -33,8 +33,8 @@ export function createHistoryCommand({readConsent,setHistory,hostReady=async()=>
         const state = await hostReady(ctx);
         if (state === true) return true;
         say(state === "layout"
-          ? "当前 OMP 的存储布局无法验证。此版本只支持默认目录下的历史会话。"
-          : "当前主机后台不支持历史会话。后台正常退出后，用新版 /pocket login 启动即可。", "warning");
+          ? "无法验证默认历史库或会话占用锁目录。未开启历史，也未修改文件。此版本不读取其他存储布局。"
+          : "默认历史库检查通过，但当前主机后台未就绪或没有启用历史支持。等后台正常退出后，用 /pocket login 启动；不用关闭正在运行的 OMP 会话。", "warning");
         return false;
       };
       if (enable && !await ready()) return;

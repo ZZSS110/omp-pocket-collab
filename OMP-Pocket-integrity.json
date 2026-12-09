@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "baseCommit": "1c13ab08c742b0af33498cf49f307bebe1ccf5dd",
-  "version": "0.6.0-beta.7",
+  "version": "0.6.0-beta.8",
   "sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "NOTICE": "af49b3c57bccc20d29541913a903987bff32a24fe0d4e52fbec0ab7b26282250",
-    "README.md": "3c6029d55e780d43ecea8849929c78a6df506f9d900f8f1174487ddee35d1ff9",
+    "README.md": "7ea57a0af525edd0217a54ff36e8d9b301d3803ad81fd917c20e1d748604691f",
     "daemon/package.json": "cc9157892256ca4c1e800bdb6ce52c4360b10b0722ac3a7563a8319d7aa05d98",
     "daemon/src/admission.mjs": "f7c9150d7aa4d5866151aad3a7e5502437eaff703253aeb0c6ee1ae059fc8590",
     "daemon/src/approval-bridge.mjs": "1c6bef7a7e4379812aa4ad6fdc172c47877effd0e25bb5dce7fda4acdefbfddb",
@@ -62,11 +62,11 @@
     "daemon/vendor/qrcode-generator.mjs": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
     "omp-pocket-plugin/auto-command.mjs": "5649edc632e450d65b330e9e98a36b3e7b6a624e0e259821063186e0d4c611c7",
     "omp-pocket-plugin/auto-launch.mjs": "60a3c7f6386e3c410a4c7019e3ad2c0d5a100f827fb8464da8b5939d4bf1487f",
-    "omp-pocket-plugin/history-command.mjs": "f3774ac2ef71a778216dfa2e142ae3bc5c4b16816543d10dd308d01caa1977cd",
+    "omp-pocket-plugin/history-command.mjs": "0024d9b74a98c4487d126363e1383c207e1c0722658a2e53b6910535bb8e2967",
     "omp-pocket-plugin/host-supervisor.mjs": "f5924886eaf3d70e2779bc2c00f61320fdb2ea23824b99a5faf47885f1d82d72",
-    "omp-pocket-plugin/index.mjs": "2de6d19aee0e15326f27f61db98901da382b253c6e98b0e97f3516618efabe05",
+    "omp-pocket-plugin/index.mjs": "c0c5be731eec83c7e9d4649dd4feb2d318eb1276754c6848ab169db2bf3739ca",
     "omp-pocket-plugin/logout-command.mjs": "4f1daf590b9f34b379b0735677661b16a147050bfab0ed4758375772b09821e3",
     "omp-pocket-plugin/setup-command.mjs": "d3c6e138159251c4a9bc531b6b5b3ef09b6fb574b1618bc4d9aab27cbbe3101b",
-    "package.json": "30e9332098c2ae3492ed868c6307d8d68392db286caf6f2d12d680b04e94ad75"
+    "package.json": "a06759015df3af1ed66365e28f7f8b3472051465582a962ca82dce51e5d57e52"
   }
 }
