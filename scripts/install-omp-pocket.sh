@@ -6,10 +6,10 @@ set -Eeuo pipefail
 umask 077
 readonly PKG='omp-pocket'
 readonly REPO='https://github.com/ZZSS110/omp-pocket-collab'
-readonly RELEASE='v0.6.0-beta.6'
-readonly NAME='OMP-Pocket-host-plugin-v0.6.0-beta.6.tgz'
-readonly EXPECT_SHA='ff95b93cda0528ad4cfe7a16c1fa5f20cef85cfe5560eb65b2fdb45889be7680'
-readonly EXPECT_BYTES='529855'
+readonly RELEASE='v0.6.0-beta.7'
+readonly NAME='OMP-Pocket-host-plugin-v0.6.0-beta.7.tgz'
+readonly EXPECT_SHA='5586f55db5a07d4a38330229d67db26ce6b80cfe58f346c016a47fc364ec2c42'
+readonly EXPECT_BYTES='537240'
 readonly OMP_VERSION='omp/19.4.9'
 readonly METHOD='verified-omp-19.4.9-named-file-tgz'
 fail(){ printf 'OMP Pocket: %s\n' "$*" >&2; exit 1; }
