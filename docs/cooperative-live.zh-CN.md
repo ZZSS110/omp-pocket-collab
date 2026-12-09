@@ -14,10 +14,20 @@ Android 已配对的机器 → 自己的 DSH 兼容中继 → 机器上的 daemo
 
 ### 1. 在 OMP 主机安装这一个插件
 
-已有原版 OMP Mobile 并通过自建中继使用？在 Linux / WSL2 上，先正常退出原 OMP TUI，再从原项目目录运行：
+**官方独立版 OMP 已经包含 Bun，部署主机不需要 Node.js、npm 或另装 Bun。** 保留服务器原有的 Node 版本即可；脚本也不会下载 Android/Expo 依赖。如果 `omp` 来自源码或启动脚本，则会尝试使用 PATH 里已有的 `bun`。
+
+在 Linux / WSL2 的普通用户账号，从原来运行 OMP 的项目目录执行。已经 clone 过就更新原目录，不要重复 clone：
 
 ```sh
-git clone https://github.com/ZZSS110/omp-pocket-collab.git ~/omp-pocket-collab
+# 已有公开仓库：
+git -C ~/omp-pocket-collab pull --ff-only
+# 如果还没 clone，改用：
+# git clone https://github.com/ZZSS110/omp-pocket-collab.git ~/omp-pocket-collab
+
+# 只检查是否能加载 daemon，不修改插件、配对或运行中的会话
+bash ~/omp-pocket-collab/scripts/install-collab.sh --check
+
+# 要正式切换时，先正常退出原 OMP TUI，再运行：
 bash ~/omp-pocket-collab/scripts/install-collab.sh --enable-live
 ```
 
@@ -28,11 +38,10 @@ bash ~/omp-pocket-collab/scripts/install-collab.sh --enable-live
 在 Linux、WSL2 内部的 Linux 用户目录，或支持 Unix socket 的 macOS，取到**本分支源代码**，在仓库根目录执行：
 
 ```sh
-npm ci --ignore-scripts
 omp plugin link .
 ```
 
-需要 Node 22.19+；建议 Node 24。**安装不会开放任何会话。** 一个包同时注册上游的 `/mobile`（配对/机器管理）和新的 `/mobile-live`（同一进程实时会话）。不要再并行启用原版 npm `omp-mobile` 插件，否则会有两份同名 `/mobile`。先用 `omp plugin list` 核对安装项；若此前用旧 daemon 跑着它自己创建的任务，等任务保存后再更换 daemon，不要直接停掉它。已链接的目录请保留。
+使用官方独立版 OMP 即可。只有明确不用 Bun、改用纯 Node 启动 daemon 时，才需要 Node 22.19+ 和 npm；这条备用路径仅需安装 daemon 依赖：`npm ci --prefix daemon --workspaces=false --omit=dev --ignore-scripts`，无需安装手机端依赖。**安装不会开放任何会话。** 一个包同时注册上游的 `/mobile`（配对/机器管理）和新的 `/mobile-live`（同一进程实时会话）。不要再并行启用原版 npm `omp-mobile` 插件，否则会有两份同名 `/mobile`。先用 `omp plugin list` 核对安装项；若此前用旧 daemon 跑着它自己创建的任务，等任务保存后再更换 daemon，不要直接停掉它。已链接的目录请保留。
 
 首次加载扩展，需正常打开一个新的 OMP 主 TUI。若要延续原来那条已保存对话，在原项目目录 `omp --resume` 选回它。以后手机加入不需要重开会话。不要把 socket 或 host 配置装在公开共享目录。
 
@@ -43,13 +52,13 @@ omp plugin link .
 一个不依赖 Tailscale 的明确做法：在 **OMP 主机**上（与运行 OMP 的 Linux 用户相同）从本仓库运行 fork daemon。下面的 HTTPS 地址是占位符，须换成自己的 DSH 中继。daemon 本机端口不应对公网开放：
 
 ```sh
-node daemon/src/server.mjs --host 127.0.0.1 --relay https://relay.example.com --no-qr
+bash scripts/host-daemon.sh --host 127.0.0.1 --relay https://relay.example.com --no-qr
 ```
 
 在第二个终端用自己的账号登录，按交互提示输入密码，不要把密码放在命令行：
 
 ```sh
-node daemon/src/server.mjs relay login '<你的账号邮箱>'
+bash scripts/host-daemon.sh relay login '<你的账号邮箱>'
 ```
 
 在 Android 上安装**本分支的 APK**，进入「添加电脑 → 其他方式 → 自建中继」，填同一 HTTPS 地址，用同一自托管账号登录，选择你的机器。**这个分支的 APK 和官方 APK 是不同包名，不会偷读原版的配对或覆盖原 App**；首次使用分支版时应在分支 App 配对/登录一次。之后可复用同一机器，无需每个会话重新配对。凭据和指纹只在自己的设备间处理；不要公开 daemon 输出、令牌、密码或二维码。
@@ -86,6 +95,8 @@ node daemon/src/server.mjs relay login '<你的账号邮箱>'
 上游的 daemon 自己创建的会话、herdr 和部分旧列表仍保留原行为；它们**不属于实时入口**。实时功能不可用时应提示未连接/不支持，不应自动落入旧版接管。相同 OMP 会话若在**同一台机器**有可验证一致的会话 ID，机器列表会隐藏旧入口并优先保留实时入口；同名但不同 ID 的两条会话仍各自保留。
 
 ## 本机验收（不需要模型密钥）
+
+服务器日常部署只需前面的 `--check`。以下是开发者验证手机和主机源码时使用的完整工具链，**不是服务器安装步骤**。
 
 ```sh
 npm ci --ignore-scripts

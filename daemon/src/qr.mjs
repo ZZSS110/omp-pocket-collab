@@ -8,7 +8,7 @@
  * which the phone scanners (ML Kit, Vision) read as well. No colors are used,
  * so the output survives logs, tmux and terminals without ANSI support.
  */
-import qrcode from "qrcode-generator";
+import qrcode from "../vendor/qrcode-generator.mjs";
 
 /** Modules of blank margin on every side. */
 export const QUIET_ZONE = 2;

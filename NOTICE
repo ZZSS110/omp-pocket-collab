@@ -19,3 +19,6 @@ The pin icon in app/src/components/icons.tsx is from Lucide (Copyright (c) Lucid
 
 app/vendor/omp-form and daemon/vendor/omp-form contain adapted oh-my-pi form code
 under the MIT License. See their LICENSE and SOURCE.json files.
+
+daemon/vendor/qrcode-generator.mjs is from qrcode-generator 2.0.4 (Copyright (c) 2009 Kazuhiko Arase)
+under the MIT License; see daemon/vendor/LICENSE.qrcode-generator.

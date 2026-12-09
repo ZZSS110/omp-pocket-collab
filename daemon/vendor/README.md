@@ -7,3 +7,9 @@ entry that re-exports `HostPairing`, `HostServerConnection`, `ConnectionControll
 `packages/plugin/src`, and `createEvent`, `createRpcError`, `createRpcResponse` and
 `MAX_SECURE_MESSAGE_BYTES` from `@dsh-remote/protocol`. Not edited here; see
 `LICENSE.dsh-remote` (MIT).
+
+`qrcode-generator.mjs` is the **unmodified** `dist/qrcode.mjs` from the MIT-licensed
+`qrcode-generator@2.0.4` npm tarball pinned by `daemon/package-lock.json`. It lets
+standalone OMP run this checkout without npm or downloads (Bun already implements
+`ws`). See `LICENSE.qrcode-generator`. When updating it, validate the tarball
+against the lockfile's SHA-512 and copy that one module and its license.
