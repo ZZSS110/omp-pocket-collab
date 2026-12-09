@@ -6,10 +6,10 @@ set -Eeuo pipefail
 umask 077
 readonly PKG='omp-pocket'
 readonly REPO='https://github.com/ZZSS110/omp-pocket-collab'
-readonly RELEASE='v0.6.0-beta.3'
-readonly NAME='OMP-Pocket-host-plugin-v0.6.0-beta.3.tgz'
-readonly EXPECT_SHA='33ce6d1399aa7347f3f8a56b0bf23e91738036b30df56c977938ded87bd4be43'
-readonly EXPECT_BYTES='500911'
+readonly RELEASE='v0.6.0-beta.4'
+readonly NAME='OMP-Pocket-host-plugin-v0.6.0-beta.4.tgz'
+readonly EXPECT_SHA='72eab18e8821df9e26544f884b2a149658c48f28a5b01abc081550194c4b72c2'
+readonly EXPECT_BYTES='516964'
 readonly OMP_VERSION='omp/19.4.9'
 readonly METHOD='verified-omp-19.4.9-named-file-tgz'
 fail(){ printf 'OMP Pocket: %s\n' "$*" >&2; exit 1; }
@@ -118,5 +118,53 @@ actual=$(env -u BUN_BE_BUN "$omp" --version </dev/null) || fail '无法运行 om
 # No npm/system Node, update to latest, or fallback to a different installation source.
 env -u BUN_BE_BUN "$omp" plugin install "$PKG@file:$stable" </dev/null ||
   fail 'OMP 未确认安装成功。保留已校验插件，未启停任何服务或改动登录资料。'
-printf '%s\n' 'OMP Pocket 插件已安装。打开本机 OMP，在交互终端执行 /pocket login https://你的中继域名。'
-
+# Optional per-user command, not a modification of shell startup files.
+put_launcher() (
+  set -Eeuo pipefail
+  for dir in "$home/.local" "$home/.local/bin"; do
+    [[ ! -L $dir ]] || return 1
+    if [[ ! -e $dir ]]; then mkdir -m 700 -- "$dir" || return 1; fi
+    [[ -d $dir && -O $dir ]] || return 1
+    mode=$(stat -c '%a' -- "$dir") || return 1
+    (( (8#$mode & 8#022) == 0 )) || return 1
+  done
+  here="$home/.local/bin/omp-pocket"
+  candidate=$(mktemp -- "$home/.local/bin/.omp-pocket.XXXXXXXX") || return 1
+  trap 'rm -f -- "$candidate"' EXIT
+  cat >"$candidate" <<'OMP_POCKET_OWNER_LAUNCHER'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# OMP Pocket owner-local automatic session launcher.
+set -Eeuo pipefail
+omp=$(type -P omp || true)
+if [[ -z $omp ]]; then printf '%s\n' 'OMP Pocket: 没找到 omp。' >&2; exit 1; fi
+omp=$(realpath -e -- "$omp")
+actual=$(env -u BUN_BE_BUN "$omp" --version </dev/null)
+if [[ $actual != omp/19.4.9 ]]; then printf '%s\n' 'OMP Pocket: 需要独立版 OMP 19.4.9。' >&2; exit 1; fi
+plugin=$(env -u BUN_BE_BUN "$omp" plugin list --json | BUN_BE_BUN=1 "$omp" --no-install -e '
+const v=JSON.parse(await Bun.stdin.text());
+const p=v.npm?.filter(x=>x.name==="omp-pocket" && x.enabled===true &&
+  typeof x.path==="string" && x.path.startsWith("/") && !/[\u0000-\u001f\u007f]/u.test(x.path));
+if(p?.length!==1)process.exit(1);
+process.stdout.write(p[0].path);
+')
+launcher="$plugin/omp-pocket-plugin/auto-launch.mjs"
+if [[ ! -f $launcher || ! -O $launcher ]]; then printf '%s\n' 'OMP Pocket: 当前未安装支持自动协作的主机插件。' >&2; exit 1; fi
+if (($#)); then
+  exec env BUN_BE_BUN=1 "$omp" --no-install "$launcher" -- "$@"
+else
+  exec env BUN_BE_BUN=1 "$omp" --no-install "$launcher"
+fi
+OMP_POCKET_OWNER_LAUNCHER
+  chmod 700 -- "$candidate" || return 1
+  if [[ -e $here || -L $here ]]; then
+    [[ -f $here && ! -L $here && -O $here && -x $here ]] && cmp -s -- "$candidate" "$here"
+    return $?
+  fi
+  ln -T -- "$candidate" "$here"
+)
+if put_launcher; then
+  printf '%s\n' 'OMP Pocket 插件已安装。重新打开 OMP，运行 /pocket auto on 选择手机；新会话在终端用 ~/.local/bin/omp-pocket 启动。'
+else
+  printf '%s\n' 'OMP Pocket 插件已安装。未覆盖已有启动器；在 OMP 运行 /pocket auto launch 可查看启动命令。'
+fi
