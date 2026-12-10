@@ -214,6 +214,16 @@ export function enableNativeTrustedPhone(opts={},displayedStatus){
       (opts.serverUrl===undefined||exactAccountOrigin(opts.serverUrl)===auth.origin),"native_consent_account");
     need(proof.accountBinding===auth.binding,"native_consent_changed");
     x.trustedPhone={id:randomUUID(),deviceId,binding:p.binding,accountBinding:auth.binding,access,denied:[]};
+    // Older enrollment was live-only. Opt in only from the owner's updated local
+    // confirmation. A new random standing ID always invalidates the previous receipt.
+    if(opts.activeContext===true){
+      const tmp=path.join(dir,".ctx-"+randomUUID()),fd=fs.openSync(tmp,"wx",0o600);
+      try{
+        try{fs.writeFileSync(fd,JSON.stringify({version:1,epoch:x.epoch,standing:x.trustedPhone.id,scope:randomUUID()})+"\n");fs.fsyncSync(fd);}
+        finally{fs.closeSync(fd);}
+        fs.renameSync(tmp,path.join(dir,"active-text.json"));
+      }finally{try{fs.unlinkSync(tmp);}catch(e){if(e?.code!=="ENOENT")throw e;}}
+    }
     x.revision=randomUUID();atomic(dir,x);return Object.freeze({deviceId,access});
   });
 }
@@ -501,6 +511,17 @@ export function loadNativeCollabOwnerOptions(opts={}) {
       b.s.catalog=next;bound(peer);return true;
     },
     isStandingLease(lease){return standingLeases.has(lease);},
+    activeContextProof(peer,lease){
+      if(!standingLeases.has(lease)||lease.peer!==peer)return null;
+      const scope=()=>{
+        try{
+          const q=bound(peer);if(!q?.rule||!q.s.leases.size||lease.signal.aborted)return null;
+          if(![...q.s.leases.values()].some(r=>r.lease===lease))return null;
+          const record=privateJson(path.join(dir,"active-text.json"),historyRecord,cache);
+          return record.epoch===epoch&&record.standing===q.rule.id?record.scope:null;
+        }catch{return null;}
+      },s=scope();return s ? Object.freeze({ok:()=>scope()===s}) : null;
+    },
     authorize(peer,selection,access){
       if(!instance(selection?.instanceId)||!generation(selection.generation)||!accessOK(selection.access)||!accessOK(access))return null;
       const b=bound(peer);if(!b)return null;

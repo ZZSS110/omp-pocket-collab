@@ -661,6 +661,7 @@ export function createNativeCollabJoinStreams({
         s.token = d.writeToken ? Buffer.from(d.writeToken) : null;
         s.nativeGuard = d.isAuthorized;
         s.sessionId = d.sessionId;
+        s.ownerPid = d.pid; // from the exact private stock registry row; never public discovery
         s.endpoint = d.endpoint;
       },
     });
@@ -808,6 +809,13 @@ export function createNativeCollabJoinStreams({
       arm(s, 15000);
       void connect(s).catch((e) => end(s, validCode(e?.code) ? e.code : "native_join_unavailable"));
       return s.joined.promise;
+    },
+    contextBinding(peer, stream) {
+      const s=need(peer,stream);
+      if(!s.welcomed||!s.live||s.hostEnding||!Number.isSafeInteger(s.ownerPid))return null;
+      const valid=()=>current(s)&&s.live&&!s.hostEnding&&s.ws?.readyState===1;
+      return valid()?Object.freeze({pid:s.ownerPid,instanceId:s.selection.instanceId,generation:s.selection.generation,
+        access:s.selection.access,sessionId:s.sessionId,valid}):null;
     },
     async prompt(peer, stream, request) {
       const s = need(peer, stream);

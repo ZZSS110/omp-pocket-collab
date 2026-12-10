@@ -1060,6 +1060,7 @@ class Daemon {
           relayOrigin: consent.relayOrigin,
           executable: this.options.omp ?? "omp",
           policy: consent.policy,
+          ...(pluginHost && isAbsolute(this.options.omp ?? "") ? {activeContext:{}} : {}),
           ...(defaultHistoryLayout() ? {
             history: {
               root: join(this.options.ompHome ?? DEFAULT_OMP_HOME, "agent", "sessions"),

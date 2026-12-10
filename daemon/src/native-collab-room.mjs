@@ -99,7 +99,7 @@ async function freshPrivateEntry(executable, instanceId) {
     // parseNativeCollabListing already checked fatal UTF-8 and envelope/count
     // bounds, and refuses even a malformed second row with this same instanceId.
     const src=JSON.parse(raw.toString("utf8")).hosts.find(h=>h?.instanceId===instanceId);
-    return {version:1,hosts:[{...selected,sessionId:src?.sessionId}]};
+    return {version:1,hosts:[{...selected,sessionId:src?.sessionId,pid:src?.pid}]};
   } finally { raw.fill(0); }
 }
 
@@ -172,6 +172,7 @@ export function createNativeCollabRoomResolver({ relayOrigin, executable="omp", 
         // Construct fresh endpoint solely from pinned origin, validated room id
         // and a fixed guest role. Never connect to or return the CLI's raw URL.
         const descriptor=Object.freeze({roomId:decoded.roomId,sessionId,
+          ...(Number.isSafeInteger(matches[0].pid)&&matches[0].pid>0&&matches[0].pid<2**31?{pid:matches[0].pid}:{}),
           endpoint:origin+"/r/"+decoded.roomId+"?role=guest",followRedirects:false,
           key:secret.subarray(0,32),writeToken:access==="control" ? secret.subarray(32) : null,
           isAuthorized:current});

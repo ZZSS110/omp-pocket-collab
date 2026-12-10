@@ -190,7 +190,7 @@ async function main(){
   fs.writeSync(2,"OMP Pocket：此终端接下来运行的 OMP 已选择本机协作。会话切换仍沿用此设置；进入私有项目请退出此进程并用原来的 omp。\n");
   // Replace only THIS new local launcher, retaining its foreground TTY. No
   // terminal handoff, attach, SSH, existing process manipulation or network.
-  process.execve(plan.executable,[plan.executable,...plan.argv],envForOmp(process.env));
+  process.execve(plan.executable,[plan.executable,...plan.argv],{...envForOmp(process.env),OMP_POCKET_CONTEXT_OWNER_PID:String(process.pid)});
   deny("auto_launch_unsupported");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){

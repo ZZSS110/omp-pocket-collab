@@ -271,8 +271,8 @@ export function createTunnelRouter(target, send, trusted) {
           // Only the locally constructed, explicitly authorized archive preflight
           // may skip the synchronous lease probe while parked in a send queue.
           // Other RPC guards keep their full zero-argument behavior everywhere.
-          const isArchive = method === "omp.collab.history.list" || method === "omp.collab.history.read";
-          const delivery = isArchive && typeof preflight === "function" && typeof guard === "function"
+          const phasedRead = method === "omp.collab.history.list" || method === "omp.collab.history.read" || method === "omp.collab.context";
+          const delivery = phasedRead && typeof preflight === "function" && typeof guard === "function"
             ? Object.defineProperty(
                 phase => !closed && current() && (phase === Symbol.for("omp.pocket.native.send.queue") ? preflight() : guard()) === true,
                 Symbol.for("omp.pocket.native.send.phases"), { value: true },

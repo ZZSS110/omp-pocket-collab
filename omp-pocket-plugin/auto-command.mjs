@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-const usage = "用法：/pocket auto on | status | off | launch";
+const usage = "用法：/pocket auto on | status | off | launch | shortcut。launch 显示完整启动命令；shortcut 创建可选快捷方式。";
 const errors = Object.freeze({
   native_consent_account: "自动协作需要主机用账号密码登录，并由同一中继验证手机属于该账号。匿名或无法验证的配对不启用。",
   native_consent_unpaired: "手机尚未完成可信配对。先让手机连接此主机一次。",
@@ -85,14 +85,14 @@ export function createPocketAutoCommand({readConsent,enableAuto,disableAuto,afte
       const selected = await ui.select("选择可直接加入并发言的手机", options);
       const phone = devices[options.indexOf(selected)];
       if (!phone) return;
-      if (await ui.confirm("给这台手机持续访问权？",label(phone)+"\n它能查看本机自动共享的运行中会话并发送普通消息，不需要逐个授权。不是同账号所有手机。可用 /pocket auto off 撤销。") !== true) return;
-      await enableAuto({deviceId:phone.deviceId,access:"control"}, state);
+      if (await ui.confirm("给这台手机持续访问权？",label(phone)+"\n这台手机能读取自动共享会话当前分支从最近一次 /clear 之后的用户和助手正文，包括加入前的消息，并发送普通消息。不开放其他分支或归档，不是同账号的所有手机。可用 /pocket auto off 撤销。") !== true) return;
+      await enableAuto({deviceId:phone.deviceId,access:"control",activeContext:true}, state);
       try {
         await afterEnable(state, ctx);
         const hint = launchHint();
         notify("已允许这台手机直接加入并发言。" +
-          (hint ? " 新会话用 ~/.local/bin/omp-pocket（或下面的完整命令）启动：\n" + hint +
-            "\n已经打开而没共享的会话不会被自动接管。用 /pocket auto launch 可再查看命令。" : ""));
+          (hint ? " 在普通终端直接复制以下命令启动新的协作会话：\n" + hint +
+            "\n也可以先在 OMP 中运行 /pocket auto shortcut；提示准备好后，再在普通终端运行 ~/.local/bin/omp-pocket。\n已经打开而没共享的会话不会被自动接管。用 /pocket auto launch 可再查看完整命令。" : ""));
       } catch {
         notify("已允许这台手机加入当前共享的会话，但自动启动配置未就绪。","warning");
       }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in, per-host-account native Collab RPC. No HTTP routes or public listener.
+import { readActiveContext } from "./active-context.mjs";
 import { createNativeCollabDiscovery } from "./native-collab-discovery.mjs";
 import { createNativeCollabJoinStreams } from "./native-collab-join-stream.mjs";
 import { createNativeSavedHistory } from "./native-saved-history.mjs";
@@ -10,7 +11,7 @@ const services = new WeakSet();
 export const isNativeCollabRoutes = (value) => services.has(value);
 export const isNativeCollabMethod = (m) =>
   typeof m === "string" && (m === "omp.collab" || m.startsWith("omp.collab."));
-const methods = new Set(["omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read"]);
+const methods = new Set(["omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
 const accessOK = (v) => v === "control" || v === "view";
 const obj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const exact = (o, allowed, required = allowed) =>
@@ -33,6 +34,9 @@ function selection(x) {
   return Object.freeze({ instanceId: x.instanceId, generation: x.generation, access: x.access });
 }
 const errors = Object.freeze({
+  native_context_consent: "PERMISSION_DENIED",
+  native_context_unavailable: "SESSION_NOT_READY",
+  native_context_stale: "FULL_RESYNC_REQUIRED",
   native_history_stale: "FULL_RESYNC_REQUIRED",
   native_history_unavailable: "HARNESS_UNAVAILABLE",
   native_history_limit: "RESPONSE_TOO_LARGE",
@@ -130,6 +134,7 @@ export function createNativeCollabRoutes({
   runList,
   listNow,
   runLink,
+  activeContext, // optional daemon-local source; no remote host or path
   history, // trusted host-supplied root, never remote parameters
 } = {}) {
   if (
@@ -140,7 +145,7 @@ export function createNativeCollabRoutes({
   const peers = new Map(),
     byDevice = new Map(),
     byConnection = new Map();
-  let stopped = false, archiveInFlight = null;
+  let stopped = false, archiveInFlight = null, contextInFlight=0;
   const archiveClock=typeof history?.clock==="function"?history.clock:()=>performance.now();
   // Only owner-approved archive actions spend this separate budget. A quick
   // list → open → two pages remains responsive. Host-level budget spans reconnects;
@@ -368,7 +373,7 @@ export function createNativeCollabRoutes({
           const guard = () => mayList(c) && proofs.every((g) => g.ok());
           if (!guard()) throw fault("native_rpc_denied");
           policy.markDirectory?.(c.peer,hosts.length?"rooms":"empty");
-          return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts) }), guard);
+          return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts), ...(activeContext?{capabilities:["active-text-v1"]}:{}) }), guard);
         } finally {
           c.listing = false;
         }
@@ -404,6 +409,26 @@ export function createNativeCollabRoutes({
           }
           throw e;
         }
+      }
+      if(method==="omp.collab.context"){
+        if(!exact(params,["stream"])||!uuid(params.stream))throw fault("native_rpc_invalid");
+        if(!activeContext||typeof policy.activeContextProof!=="function")throw fault("native_rpc_disabled");
+        const op=c.scope;
+        if(!op||op.stream!==params.stream||!op.proof.ok())throw fault("native_rpc_denied");
+        if(c.contextRead||contextInFlight>=2)throw fault("native_rpc_busy");
+        const t=performance.now();if(t-(c.lastContextAt??-Infinity)<900)throw fault("native_rpc_busy");
+        const witness=policy.activeContextProof(c.peer,op.proof.g);if(!witness?.ok())throw fault("native_context_consent");
+        const binding=streams.contextBinding(c.peer,params.stream);if(!binding)throw fault("native_context_unavailable");
+        const currentProof=()=>current(c)&&c.scope===op&&op.stream===params.stream&&op.proof.ok()&&witness.ok()&&binding.valid();
+        c.contextRead=true;c.lastContextAt=t;contextInFlight++;
+        try{
+          if(!currentProof())throw fault("native_rpc_denied");
+          const read=typeof activeContext.read==="function"?activeContext.read:readActiveContext;
+          const value=await read(binding,{executable});
+          if(!currentProof())throw fault("native_rpc_denied");
+          const guard=()=>currentProof()&&value.isFresh()===true&&currentProof();
+          return Object.freeze({value:Object.freeze({version:1,stream:params.stream,rows:value.rows,truncated:value.truncated}),preflight:currentProof,guard});
+        }finally{c.contextRead=false;contextInFlight--;}
       }
       const isPrompt = method === "omp.collab.prompt";
       if (

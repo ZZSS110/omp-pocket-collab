@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+import { installContextSource } from "../daemon/src/active-context.mjs";
 import { createPocketLogoutCommand } from "./logout-command.mjs";
 import { createPocketSetupHandler } from "./setup-command.mjs";
 import { getHost } from "./host-supervisor.mjs";
 import { createPocketAutoCommand } from "./auto-command.mjs";
+import { installPocketShortcut } from "./auto-shortcut.mjs";
 import { createHistoryCommand } from "./history-command.mjs";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -27,6 +29,8 @@ const suggestions = [
   { value: "status", label: "status", description: "Inspect the local host without starting it" },
   { value: "history", label: "history", description: "Manage read-only access to saved sessions for the selected phone" },
   { value: "auto", label: "auto", description: "Manage the trusted phone for direct session access" },
+  { value: "auto launch", label: "auto launch", description: "显示可直接复制到终端的完整启动命令" },
+  { value: "auto shortcut", label: "auto shortcut", description: "在本机创建可选快捷命令，不修改 PATH" },
   { value: "share", label: "share", description: "Share one existing native room with one paired phone" },
 ];
 const safeErrors = Object.freeze({
@@ -48,6 +52,7 @@ export function createPocketExtension({
   setHistory = setNativeHistoryAccess,
 } = {}) {
   return function pocketExtension(omp) {
+    installContextSource(omp);
     const setup = createPocketSetupHandler({ getHost: host });
     const logout = createPocketLogoutCommand({getHost:host});
     const hostStatus = async (ctx) => {
@@ -81,6 +86,20 @@ export function createPocketExtension({
         const input = typeof args === "string" ? args.trim() : "";
         if (/^logout(?:\s|$)/u.test(input)) return logout(input,ctx);
         if (/^history(?:\s|$)/u.test(input)) return history(input, ctx);
+        if (input === "auto shortcut") {
+          if (ctx.mode !== "tui" || ctx.hasUI === false || !ctx.ui) return;
+          try {
+            const { status } = await installPocketShortcut();
+            if (status === "occupied") {
+              ctx.ui.notify("OMP Pocket：~/.local/bin/omp-pocket 已被占用，原文件未改动。请改用 /pocket auto launch 显示的完整命令。", "warning");
+            } else {
+              ctx.ui.notify("OMP Pocket：已准备好 ~/.local/bin/omp-pocket。请在普通终端运行这个完整路径，不需要修改 PATH。");
+            }
+          } catch {
+            ctx.ui.notify("OMP Pocket：无法安全创建快捷命令。用 /pocket auto launch 查看完整命令。", "warning");
+          }
+          return;
+        }
         if (/^auto(?:\s|$)/u.test(input)) return automatic(input, ctx);
         if (!/^share(?:\s|$)/u.test(input)) return setup(input, ctx);
         if (ctx.mode !== "tui" || ctx.hasUI === false || !ctx.ui) return;
