@@ -1,0 +1,86 @@
+# Review ONLY. Proposed replacement for .github/workflows/ci.yml ON THE NAMED TEMPORARY BRANCH ONLY.
+# No checkout, third-party action, secret, user source, write token, artifact or deployment.
+name: OMP Pocket single-use stock child experiment
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact 40-character temporary commit owner has approved
+        required: true
+        type: string
+      approval:
+        description: Enter RUN-STOCK-CHILD-ONCE
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: pocket-stock-child-19-4-11-one
+  cancel-in-progress: false
+jobs:
+  one:
+    if: >-
+      ${{ github.repository == 'ZZSS110/omp-pocket-collab' &&
+          github.ref == 'refs/heads/qa/stock-child-19.4.11-once' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.sha == inputs.reviewed_commit &&
+          inputs.approval == 'RUN-STOCK-CHILD-ONCE' &&
+          github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: docker.io/library/python@sha256:c00fc7b44d844b6da22861ec24af43968a5200eac4ec607b4725d585165d6b49
+      OMP_PIN: 677e13a5741fbb7b5485799f90e2c5493d3aec9cc22ccb98bd8fe81cdac344e7
+    steps:
+      - name: Anonymous preparation, pin stock source and build, verify dependency image
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "BLOCKED: preparation did not verify every pinned input; no functional test claim."' ERR
+          umask 022
+          base="$RUNNER_TEMP/stock-exact"
+          mkdir -m 0755 "$base" "$base/input" "$base/prep" "$base/prep/docker-empty"
+          cd "$base/prep"
+          get() { curl -qfsSL --connect-timeout 10 --max-time 150 --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
+          gate="https://raw.githubusercontent.com/ZZSS110/omp-pocket-collab/$GITHUB_SHA"
+          get "$gate/qa/stock-child-fixture.py" "$base/input/fixture.py"
+          echo "9df84f3ec0413efc121bbcf2b9b1f316b490361df72587a883fe901f481353dd  $base/input/fixture.py" | sha256sum -c -
+          tag=466650e50829dfbc461ec28540dc2394d9cabe0f
+          get "https://raw.githubusercontent.com/can1357/oh-my-pi/$tag/packages/coding-agent/src/cli/build-manifest.ts" build-manifest.ts
+          test "$(git hash-object build-manifest.ts)" = "632809b9d58833a06d06b72f9cd5cac64dd474a2"
+          sed -n '/-----BEGIN PUBLIC KEY-----/,/-----END PUBLIC KEY-----/p' build-manifest.ts | sed 's/^.*-----BEGIN PUBLIC KEY-----/-----BEGIN PUBLIC KEY-----/;s/-----END PUBLIC KEY-----.*$/-----END PUBLIC KEY-----/' > key.pem
+          echo "22101b9d95c4db468e444084f9aac09f3ad65f14af5d674bd573301c75e7ad6b  key.pem" | sha256sum -c -
+          service=https://build.stencil.so/web/omp/19.4.11
+          get "$service/omp-build-manifest.txt" manifest
+          get "$service/omp-build-manifest.txt.sig" signature
+          echo "df752d1fd3841ce8ebe78247e2ab5461f38ea278c23869d96ffa2dcd40e87de2  manifest" | sha256sum -c -
+          echo "198306f8ef06a9f39f0fee8ff30254764869b8122c69f45b563f6cc75ec7614d  signature" | sha256sum -c -
+          { printf 'stencil.build-manifest.v1\n'; cat manifest; } | openssl dgst -sha256 -verify key.pem -signature signature
+          grep -Fx "source can1357/oh-my-pi@$tag" manifest
+          grep -Fx "version 19.4.11" manifest
+          grep -Fx "file $OMP_PIN 322582704 linux-x86_64 omp-linux-x64" manifest
+          get "https://dl.stencil.so/builds/omp/20261210-062225-466650e/omp-linux-x64" "$base/input/omp"
+          echo "$OMP_PIN  $base/input/omp" | sha256sum -c -
+          test "$(stat -c '%s' "$base/input/omp")" = 322582704
+          chmod 0555 "$base/input/omp"
+          chmod 0444 "$base/input/fixture.py"
+          # Official python 3.12.11 slim-bookworm AMD64 child manifest (not a mutable tag);
+          # manually verified at https://registry.hub.docker.com/v2/repositories/library/python/tags/3.12.11-slim-bookworm
+          docker --config "$base/prep/docker-empty" pull --platform=linux/amd64 "$IMAGE"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" = linux/amd64
+          printf 'Prepared tested-runtime pins. Runner OS/image (infrastructure, not a pinned kernel): %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+      - name: Offline non-root foreground fixture, no network except isolated loopback
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "BLOCKED: native gate did not complete; do not infer production readiness."' ERR
+          # No Docker socket/host namespaces, unconfined filters, credentials, user HOME or external dirs mounted.
+          timeout --kill-after=10s 365s docker run --rm --pull=never --platform=linux/amd64 \
+            --network=none --ipc=private --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --pids-limit=256 --memory=3g --cpus=2 --user=65534:65534 --workdir=/tmp \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=1400m \
+            --mount "type=bind,src=$RUNNER_TEMP/stock-exact/input,dst=/gate,readonly" \
+            --entrypoint /usr/bin/env "$IMAGE" -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp \
+            /usr/local/bin/python3 -I -B /gate/fixture.py
+
