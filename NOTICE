@@ -24,3 +24,5 @@ daemon/vendor/qrcode-generator.mjs is from qrcode-generator 2.0.4 (Copyright (c)
 under the MIT License; see daemon/vendor/LICENSE.qrcode-generator.
 
 OMP Pocket host-only distribution. Android assets mentioned above are not included. The pinned DSH host bundle is also distributed with Pocket's room-lease delivery guards. Their implementation is covered by this package's Apache License; original DSH notices and MIT terms remain in daemon/vendor/LICENSE.dsh-remote.
+
+OMP Pocket modifications to the OMP Mobile host and the guarded DSH relay bundle are described in daemon/UPSTREAM-SOURCES.md and in the modified source files. For original copyright and permission notices of the libraries bundled in both DSH host files see daemon/vendor/BUNDLED-TRANSITIVE-NOTICES.txt. This distribution is maintained by the OMP Pocket project, independently of the upstream authors.

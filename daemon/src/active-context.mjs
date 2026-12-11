@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Current live TUI only. Never load a session file or follow a stored path.
+import {pocketRootPath,verifyPocketRuntimeRoot,cleanPocketChildEnv} from "./pocket-layout.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {homedir} from "node:os";
@@ -86,9 +87,9 @@ function privateDir(dir){
     if(d===dir)need(s.uid===uid&&(s.mode&0o077)===0);
   }
 }
-const defaultRoot=()=>path.join(homedir(),".omp-mobile","native-collab");
+const defaultRoot=()=>path.join(pocketRootPath(),"native-collab");
 function socketPath(root,pid){
-  need(pidOK(pid));privateDir(root);
+  need(pidOK(pid));if(root===defaultRoot())need(verifyPocketRuntimeRoot()===pocketRootPath());privateDir(root);
   // A PID may be reused after a crash, and two hosts may share a home mount.
   // Include kernel process start and per-boot identity; fail closed if unavailable.
   const fields=fs.readFileSync("/proc/"+pid+"/stat","utf8").split(") ").at(-1)?.trim().split(/\s+/u);
@@ -104,7 +105,7 @@ async function verifyStockRoom(q){
   // Public official CLI derives registry from this TUI's environment. Revalidate
   // PID+instance+generation+session+access; never ask for or log a share link.
   let raw;try{
-    const env={...process.env};delete env.BUN_BE_BUN;delete env.OMP_POCKET_CONTEXT_OWNER_PID;
+    const env=cleanPocketChildEnv(process.env);
     ({stdout:raw}=await cli(process.execPath,["collab","list","--json"],{env,cwd:homedir(),shell:false,encoding:"buffer",maxBuffer:1024*1024,timeout:1250,killSignal:"SIGKILL"}));
     const x=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw));need(x?.version===1&&Array.isArray(x.hosts)&&x.hosts.length<=128);
     const matches=x.hosts.filter(h=>h?.instanceId===q.instanceId);
@@ -175,7 +176,7 @@ export async function readActiveContext(binding,{root=defaultRoot(),executable=p
   const checked={...q,check:snap.tag},input=JSON.stringify(checked),expires=performance.now()+3000;
   const isFresh=()=>{try{
     if(performance.now()>expires||root!==defaultRoot()||typeof executable!=="string"||!path.isAbsolute(executable))return false;
-    const b=execFileSync(executable,["--no-install",here,"--check-active-context"],{env:{...process.env,BUN_BE_BUN:"1"},
+    const b=execFileSync(executable,["--no-install",here,"--check-active-context"],{env:{...cleanPocketChildEnv(process.env),BUN_BE_BUN:"1"},
       input,encoding:"utf8",shell:false,stdio:["pipe","pipe","ignore"],timeout:550,killSignal:"SIGKILL",maxBuffer:32});
     return b==="ok\n";
   }catch{return false;}};

@@ -1,3 +1,5 @@
+// Modified by OMP Pocket from OMP Mobile 0.9.3 (Rinai, Apache-2.0): use the pinned, offline qrcode-generator module with the OMP-provided runtime.
+// See ../UPSTREAM-SOURCES.md and ../../NOTICE.
 /**
  * Terminal QR codes for the pairing URI, drawn with Unicode half blocks.
  *

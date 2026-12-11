@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Explicit local-only ownership checks. Importing this module does not start a process,
 // change files or contact an account. The phone never receives the owner bearer.
+import {openPocketLayout,pocketRootPath,legacyPocketHint,legacyProcessState,pocketDaemonFlags} from "../daemon/src/pocket-layout.mjs";
 import fs from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import path from 'node:path';
@@ -9,12 +10,12 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { checkDefaultHistoryLayout } from '../daemon/src/history-layout.mjs';
 
-const GUARDED_SHA = '1420e2402906f6b879c6548f93d30317f0b2cf06f2321d5e2abc4981b15b1396';
+const GUARDED_SHA = 'bff6430ff6e8bc8ee4f940696626e34417332d465b3049ba7613ae354c9157a8';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const trouble = (code) => Object.assign(new Error(code), { code });
 function requireThat(value, code) { if (!value) throw trouble(code); }
-const known = new Set(['origin_required','origin_mismatch','invalid_origin','not_running','unsupported','existing_daemon','storage_unsafe','busy','host_changed','start_failed','unavailable','auth_failed','identity_invalid','invalid_input','read_only','native_unavailable','guard_unavailable','credentials_invalid','auth_unknown','logout_changed','logout_stopped','logout_unsupported','logout_pending','logout_unavailable','logout_anonymous']);
+const known = new Set(['legacy_pocket_running','legacy_owner_unverified','owner_lock','origin_required','origin_mismatch','invalid_origin','not_running','unsupported','existing_daemon','storage_unsafe','busy','host_changed','start_failed','unavailable','auth_failed','identity_invalid','invalid_input','read_only','native_unavailable','guard_unavailable','credentials_invalid','auth_unknown','logout_changed','logout_stopped','logout_unsupported','logout_pending','logout_unavailable','logout_anonymous']);
 function redacted(error, otherwise = 'unavailable') {return trouble(known.has(error?.code) ? error.code : otherwise);}
 export function httpsOrigin(value) {
   requireThat(typeof value === 'string' && value.length > 0 && value.length < 2048 && !/[\s\\\u0000-\u001f\u007f]/u.test(value), 'invalid_origin');
@@ -74,7 +75,7 @@ function safeState(raw){
   requireThat(typeof raw.url==='string' && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(raw.url) && url.port && pair.protocol==='omp-mobile:' && pair.host==='pair' && !pair.pathname && !pair.username && !pair.password && !pair.hash && [...pair.searchParams.keys()].sort().join(',')==='token,url' && pair.searchParams.get('url')===raw.url,'existing_daemon');
   const token=pair.searchParams.get('token');
   requireThat(typeof token==='string' && /^[A-Za-z0-9._~+\/=-]{16,512}$/.test(token),'storage_unsafe');
-  return {pid,url:url.origin,port:Number(url.port),token,origin:raw.relay ? httpsOrigin(raw.relay) : null,startedAt:raw.startedAt};
+  return {pid,owner:raw.pocketOwner,url:url.origin,port:Number(url.port),token,origin:raw.relay ? httpsOrigin(raw.relay) : null,startedAt:raw.startedAt};
 }
 function selectPid(raw) {
   if(raw===undefined)return;
@@ -98,7 +99,7 @@ function ownsPort(pid,port) {
   }catch{return false;}
   return false;
 }
-function checkProcess(state,server,exe,omp) {
+function checkProcess(state,server,exe,omp,root) {
   try{
     if(fs.lstatSync('/proc/'+state.pid).uid!==process.getuid() || fs.realpathSync('/proc/'+state.pid+'/exe')!==fs.realpathSync(exe)) throw 0;
     const args=fs.readFileSync('/proc/'+state.pid+'/cmdline','utf8').split('\0').filter(Boolean);
@@ -106,12 +107,13 @@ function checkProcess(state,server,exe,omp) {
     let index=1; if(args[index]==='--no-env-file')index++; if(args[index]==='--no-install')index++;
     if(!path.isAbsolute(args[index]??'') || fs.realpathSync(args[index])!==fs.realpathSync(server)) throw 0;
     const tail=args.slice(index+1);
-    if(tail.length!==9 || tail[0]!=='--host' || tail[1]!=='127.0.0.1' || tail[2]!=='--relay' || httpsOrigin(tail[3])!==state.origin || tail[4]!=='--no-qr' || tail[5]!=='--cwd' || !pathOK(tail[6]) || tail[7]!=='--omp' || tail[8]!==omp) throw 0;
+    const flags=pocketDaemonFlags(root);
+    if(tail.length!==9+flags.length || !flags.every((v,i)=>tail[9+i]===v) || tail[0]!=='--host' || tail[1]!=='127.0.0.1' || tail[2]!=='--relay' || httpsOrigin(tail[3])!==state.origin || tail[4]!=='--no-qr' || tail[5]!=='--cwd' || !pathOK(tail[6]) || tail[7]!=='--omp' || tail[8]!==omp) throw 0;
     if(!ownsPort(state.pid,state.port)) throw 0;
   }catch{throw trouble('existing_daemon');}
 }
 function sameInstance(a,b) {
-  return !!a && !!b && a.pid===b.pid && a.startedAt===b.startedAt && a.origin===b.origin && a.url===b.url && a.token===b.token;
+  return !!a && !!b && a.owner===b.owner && a.pid===b.pid && a.startedAt===b.startedAt && a.origin===b.origin && a.url===b.url && a.token===b.token;
 }
 
 async function localRpc(state, route, data) {
@@ -147,27 +149,25 @@ function projectStandingDiagnostic(value) {
   return Object.freeze({state:value.state,directory:value.directory});
 }
 function ompFor(exe) {
-  if(/^omp(?:-[0-9][\w.-]*)?$/.test(path.basename(exe)))return exe;
-  // Some OMP distributions run an installed Bun executable plus an omp launcher.
-  // Keep the JS runtime separate from the actual command used for room discovery.
-  for(const dir of (process.env.PATH??'').split(path.delimiter)){
-    if(!pathOK(dir))continue;
-    const f=path.join(dir,'omp');try{const st=fs.statSync(f);
-      if(st.isFile() && !(st.mode&0o022) && (st.uid===0||st.uid===process.getuid())){fs.accessSync(f,fs.constants.X_OK);return f;}
-    }catch{/* Try the next absolute PATH entry. */}
-  }
+  if(pathOK(exe)&&/^omp(?:-[0-9][\w.-]*)?$/u.test(path.basename(exe)))return exe;
+  // Never substitute a different CLI found through PATH or a standalone Bun/Node.
 }
 export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
-  const dir=path.join(home,'.omp-mobile'),relay=path.join(dir,'relay'),native=path.join(dir,'native-collab');
+  const dir=pocketRootPath(),relay=path.join(dir,'relay'),native=path.join(dir,'native-collab');
   const server=path.join(root,'daemon/src/server.mjs'),exe=process.execPath;
   const modules={}; const moduleFile=async (key,rel)=>modules[key]??=await import(pathToFileURL(path.join(root,rel)).href);
   const statePath=path.join(dir,'daemon.json'),credentialPath=path.join(relay,'server-credentials.json');
+  const current=(create=false)=>{requireThat(home===homedir(),'storage_unsafe');return openPocketLayout({create});};
   const checkedState=()=>{
+    const layout=current();if(!layout)return;
+
     const s=selectPid(privateRecord(statePath));
-    if(s)checkProcess(s,server,exe,omp??ompFor(exe));
+    if(s){requireThat(s.owner===layout.owner,'existing_daemon');checkProcess(s,server,exe,omp??ompFor(exe),dir);
+      const lease=privateRecord(path.join(dir,'owner-run.lock'));requireThat(lease?.pid===s.pid&&lease?.owner===layout.owner,'existing_daemon');}
     return s;
   };
   function saved(){
+    if(!current())return;
     const c=privateRecord(credentialPath);if(c===undefined)return;
     const id=privateRecord(path.join(relay,'device.json'));
     requireThat(plain(c)&&c.schemaVersion===1&&uuid(c.deviceId)&&id?.deviceId===c.deviceId&&typeof c.accessToken==='string'&&c.accessToken.length>=16&&typeof c.refreshToken==='string'&&c.refreshToken.length>=16,'credentials_invalid');
@@ -180,8 +180,9 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     assertCurrent(state);
     // This authenticated additive field exists only in the new package process with
     // OMP_POCKET_PLUGIN_HOST=1 and its origin-bound/no-redirect relay client.
-    requireThat(typeof row?.nativeReady==='boolean','existing_daemon');
+    requireThat(typeof row?.nativeReady==='boolean' && row.pocketOwner===state.owner,'existing_daemon');
     requireThat(row?.pid===state.pid && row?.startedAt===state.startedAt && Number.isInteger(row.busySessions) && row.busySessions>=0 && plain(row.relay),'host_changed');
+    if(row.nativeReady)requireThat(Number.isInteger(row.nativePort)&&row.nativePort>=1024&&row.nativePort<=65535&&![7390,7466].includes(row.nativePort)&&ownsPort(state.pid,row.nativePort),'native_unavailable');
     const q=row.relay;requireThat(httpsOrigin(q.server)===origin,'origin_mismatch');
     requireThat(typeof q.paired==='boolean' && typeof q.online==='boolean','unavailable');
     // Don't relog into a blank/unrelated device because persisted credentials are unreadable.
@@ -190,6 +191,7 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     const standingDiagnostics = projectStandingDiagnostic(row.standingDiagnostics);
     return Object.freeze({
       server:origin,running:true,paired:q.paired,online:q.online,nativeReady:row.nativeReady===true,
+      ...(row.mobileReadSupported===true?{mobileReadSupported:true}:{}),
       ...(row.autoSessionSharingSupported===true?{autoSessionSharingSupported:true}:{}),
       ...(row.historySupported===true?{historySupported:true}:{}),
       ...(['pending','unavailable'].includes(row.pocketLogout?.state)?{localSignout:row.pocketLogout.state}:{}),
@@ -204,7 +206,7 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     const before=saved();chooseOrigin(origin,before?.origin);const s=assertCurrent(state);
     const row=await localRpc(s,'/status');
     assertCurrent(s);
-    requireThat(row?.pid===s.pid&&row.startedAt===s.startedAt&&typeof row.nativeReady==='boolean'&&
+    requireThat(row?.pid===s.pid&&row.pocketOwner===s.owner&&row.startedAt===s.startedAt&&typeof row.nativeReady==='boolean'&&
       plain(row.relay)&&httpsOrigin(row.relay.server)===origin,'host_changed');
     const r=row.relay,v=row.pocketLogout;
     requireThat(v?.v===1,'logout_unsupported');
@@ -219,7 +221,10 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     return Object.freeze({state:v.state,ticket:v.ticket});
   }
   async function locked(fn) {
-    ownerDirs(dir,true,false);
+    const legacy=legacyProcessState(server,exe);
+    if(legacy==="previous-pocket")throw trouble("legacy_pocket_running");
+    if(legacy==="unclassified")throw trouble("legacy_owner_unverified");
+    current(true);
     const lock=path.join(dir,'pocket-plugin-setup.lock');let fd;
     try{fd=fs.openSync(lock,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);}
     catch(e){throw trouble(e.code==='EEXIST'?'busy':'storage_unsafe');}
@@ -230,10 +235,11 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
   }
   async function prepare(){
     requireThat(process.versions.bun && path.isAbsolute(exe) && pathOK(omp??ompFor(exe)),'unsupported');
+    requireThat(current()?.root===dir,"storage_unsafe");
     const bits=fs.readFileSync(path.join(root,'daemon/vendor/dsh-remote-host-guarded.mjs'));
     requireThat(createHash('sha256').update(bits).digest('hex')===GUARDED_SHA,'guard_unavailable');
-    ownerDirs(dir,true,false); ownerDirs(relay,true);
-    for(const name of ['token','sessions.json','daemon.json'])privateRecord(path.join(dir,name),false);
+    ownerDirs(dir,false,true); ownerDirs(relay,true); ownerDirs(path.join(dir,'tmp'),true);
+    for(const name of ['token','sessions.json','daemon.json','owner-run.lock'])privateRecord(path.join(dir,name),false);
     for(const name of ['device.json','device.key','server-credentials.json','trusted-peers.json','pairing-host-only.json'])privateRecord(path.join(relay,name),false);
     const {IdentityStore}=await moduleFile('dsh','daemon/vendor/dsh-remote-host.mjs');
     const idStore=new IdentityStore({directory:relay,role:'host'});
@@ -241,24 +247,25 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
       if(!(await idStore.loadExisting())){
         // A retained pin or enrollment record must never be orphaned by silently minting a fresh key.
         requireThat(!privateRecord(credentialPath,false)&&!privateRecord(path.join(relay,'trusted-peers.json'),false),'identity_invalid');
-        await idStore.loadOrCreate('omp-mobile on '+hostname().replace(/\.local$/,''));
+        await idStore.loadOrCreate('OMP Pocket on '+hostname().replace(/\.local$/,''));
       }
     }catch{throw trouble('identity_invalid');}
     const consent=await moduleFile('consent','daemon/src/native-collab-consent.mjs');
     // Attempts to overwrite corrupt grants/epoch/identity fail closed. No room is granted by enabling.
-    const opt=consent.getNativeConsentStatus({dir:native,relayDir:relay});
-    if(!opt.enabled)consent.enableNativeCollab({dir:native,relayDir:relay});
+    consent.getNativeConsentStatus({dir:native,relayDir:relay}); // Validate existing record only; the actual listener creates a new port.
   }
   async function launch(origin,cwd) {
     requireThat(pathOK(cwd) && fs.statSync(cwd).isDirectory(),'invalid_input');
     await prepare(); requireThat(!checkedState(),'existing_daemon');
+    requireThat(omp===undefined||fs.realpathSync(omp)===fs.realpathSync(exe),'unsupported');
     const selected=saved();chooseOrigin(origin,selected?.origin);
-    const env={HOME:home,BUN_BE_BUN:'1',OMP_POCKET_PLUGIN_HOST:'1'};
-    for(const name of ['PATH','LANG','LC_ALL','LC_CTYPE','TZ','TMPDIR','XDG_CACHE_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','SSL_CERT_FILE','SSL_CERT_DIR','TERM','USER','LOGNAME'])
+    requireThat(!privateRecord(path.join(dir,'owner-run.lock'),false),'owner_lock');
+    const env={HOME:home,TMPDIR:path.join(dir,'tmp'),BUN_BE_BUN:'1',OMP_POCKET_PLUGIN_HOST:'1'};
+    for(const name of ['PATH','LANG','LC_ALL','LC_CTYPE','TZ','XDG_CACHE_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_STATE_HOME','SSL_CERT_FILE','SSL_CERT_DIR','TERM','USER','LOGNAME'])
       if(typeof process.env[name]==='string')env[name]=process.env[name];
     if(checkDefaultHistoryLayout({home,env:process.env}))
       env.OMP_POCKET_HISTORY_LAYOUT='default-v1';
-    const args=['--no-env-file','--no-install',server,'--host','127.0.0.1','--relay',origin,'--no-qr','--cwd',cwd,'--omp',omp??ompFor(exe)];
+    const args=['--no-env-file','--no-install',server,'--host','127.0.0.1','--relay',origin,'--no-qr','--cwd',cwd,'--omp',omp??ompFor(exe),...pocketDaemonFlags(dir)];
     // Existing daemon implementation writes pairing links to stdout; never save or display this output.
     const child=spawn(exe,args,{cwd:dir,env,detached:true,stdio:'ignore'});let ended=false;
     child.once('error',()=>{ended=true;});child.once('exit',()=>{ended=true;});child.unref();
@@ -272,7 +279,8 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
   return {
     compatible(){return process.platform==='linux' && typeof process.getuid==='function';},
     saved, state:checkedState, launch, lock:locked, summary,logoutView,
-    offlineLogoutPending(){const m=privateRecord(path.join(relay,'pocket-local-logout.json'));return m!==undefined&&m?.phase!=='out';},
+    legacyHint:legacyPocketHint,
+    offlineLogoutPending(){if(!current())return false;const m=privateRecord(path.join(relay,'pocket-local-logout.json'));return m!==undefined&&m?.phase!=='out';},
     async signOut(s,origin,ticket){assertCurrent(s);await localRpc(s,'/relay/pocket-logout',{ticket});assertCurrent(s);},
     async enroll(state,origin,account,password){
       const s=assertCurrent(state); const rec=saved();chooseOrigin(origin,rec?.origin);
@@ -338,7 +346,7 @@ export function createHostSupervisor(runtime) {
       // Validate the actual authenticated daemon/pairing before a UI collects a password.
       if(state)await status();
       let sending=false,ambiguous=false;
-      return Object.freeze({origin:pinned,status,async login({account,password}={}){
+      return Object.freeze({origin:pinned,status,legacyHint:runtime.legacyHint?.(),async login({account,password}={}){
         try{
           requireThat(operation==='login' && state,'read_only');requireThat(!sending,'busy');requireThat(!ambiguous,'auth_unknown');
           requireThat(validAccount(account)&&typeof password==='string' && password.length>0 && Buffer.byteLength(password)<=4096,'invalid_input');

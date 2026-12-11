@@ -10,7 +10,12 @@ const errors = Object.freeze({
   origin_required: "还没有配置中继地址。",
   origin_mismatch: "这台主机已有不同的中继配置。已保留原配置，没有切换或发送密码。",
   invalid_origin: "请输入完整的 HTTPS 中继地址，可含端口；不能有路径、账号、密码、查询或片段。",
-  existing_daemon: "检测到其他程序管理的旧主机服务。请先用原来的方式安全停止或迁移它，再重试；不会强制结束现有会话。",
+  existing_daemon: "Pocket 私有状态与监听进程不匹配，未连接或终止任何服务。",
+  legacy_pocket_running:"旧 Pocket 主机仍在使用共享目录。先用原安装的方式退出旧 Pocket（不要停独立 OMP Mobile），再运行 /pocket setup 重新登录并核对手机。",
+  legacy_owner_unverified:"旧目录内有无法证实归属的进程记录，未启动第二个主机。请先在本地核对其归属；不要停止独立 OMP Mobile。",
+  storage_unsafe:"Pocket 私有目录或归属标记无法安全验证，未接管或修改目录。",
+  owner_lock:"Pocket 私有运行锁仍在，未重复启动。请先在本机核实先前 Pocket 进程是否已退出。",
+  start_failed:"Pocket 私有主机未启动。请检查私有状态权限和原分配的本机端口是否被占用；不会连接、接管或关闭占用者。",
   not_running: "本机服务未运行。可以用 /pocket login 启动并连接。",
   invalid_status: "无法核实本机服务及其中继地址，未继续操作。",
   unauthorized: "中继拒绝了登录。请确认地址和账号。",
@@ -104,7 +109,10 @@ export function createPocketSetupHandler({getHost}) {
           notify(stateText(state)+" 引导只适用于同一中继的已登录账号；不会替换现有配对。","warning"); return;
         }
         const account = raw.account;
-        return Object.freeze({origin:expected, check:async()=>{
+        return Object.freeze({origin:expected, mobileReady:async()=>{
+          const row=await host.status(), s=checkedStatus(row,expected);
+          return s.paired && s.online && s.nativeReady && !s.localSignout && row.account===account && row.mobileReadSupported===true;
+        },check:async()=>{
           const row=await host.status(), s=checkedStatus(row,expected);
           if (!s.paired || !s.account || s.localSignout || row.account!==account) throw fail("invalid_status");
           if (!s.nativeReady || row.autoSessionSharingSupported!==true) return "not-capable";
@@ -112,6 +120,8 @@ export function createPocketSetupHandler({getHost}) {
         }});
       };
       if (operation === "status" || state.paired || (forWizard && state.localSignout)) return complete();
+      if(host.legacyHint==="previous-pocket")notify("检测到旧 Pocket 的本地标记。新主机不会复制旧身份、凭据或授权。请在此重新登录，手机选择新的 OMP Pocket 主机并核对配对。");
+      else if(host.legacyHint==="separate-or-unknown")notify("发现独立 Mobile 或未识别的旧目录，未读取登录凭据。Pocket 在私有目录单独登录、配对；原 Mobile 不变。");
       const accountText = await ui.input("OMP Pocket：登录 " + expected + " 的账号", "邮箱或账号");
       if (accountText === undefined || accountText === null || accountText === "") { notify("已取消，没有发送登录凭证。"); return; }
       const account = typeof accountText === "string" ? accountText.trim() : "";

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Paired-device collaboration. This module has no shell, terminal, RPC-session constructor, or takeover path.
+import {requirePocketRuntimeRoot} from "./pocket-layout.mjs";
 import { constants, promises as fs } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -272,10 +273,9 @@ async function localIds(dir) {
 const unixRegistry = Object.freeze({ ids: localIds, descriptor, query: ipc });
 export class CooperativeLive {
   constructor({
-    directory = process.env.OMP_MOBILE_LIVE_DIR ||
-      join(homedir(), ".omp-mobile", "live"),
+    directory = join(requirePocketRuntimeRoot(),"live"),
     registry = unixRegistry,
-    lifecycle = new FreshSessions(join(homedir(), ".omp-mobile", "fresh"), { canPublish: ownerAutoShareEnabled }),
+    lifecycle = new FreshSessions(join(requirePocketRuntimeRoot(),"fresh"), { canPublish: ownerAutoShareEnabled }),
   } = {}) {
     this.registry = registry;
     this.lifecycle = lifecycle;

@@ -22,7 +22,7 @@ const compact=v=>Buffer.byteLength(JSON.stringify(v));
 const enc=(role,text)=>({role,text});
 const redact="[已省略可能含路径、命令或凭据的内容]";
 const hiddenLine=line=>/(?:^|\s)[~.]?\/(?:[^\s/]+)|[a-z]:[\\/]|(?:https?|wss?|file|ssh):\/\/|(?:bearer\s+[a-z0-9._~+/-]{8,}|(?:api[ _-]?key|password|passwd|token|secret|密码|密钥|口令)\s*[:=：]|-----BEGIN[^\n]*PRIVATE KEY|\b(?:sk|ghp|github_pat|rc)[-_][a-z0-9._-]{12,})|^\s*(?:\$ |# |PS>|(?:sudo|ssh|curl|wget|git|bash|sh|python3?|node|npm|chmod|cat|ls|cd|docker)\b|[!/][a-z_])|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/iu.test(line);
-function textProjection(text){
+export function textProjection(text){
   // Best-effort visible-text minimization, not a universal DLP filter. Do not
   // stream images/tool params/history dumps or try to dereference markup.
   const lines=text.replace(/\r\n?/g,"\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,"").split("\n");

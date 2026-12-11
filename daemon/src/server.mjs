@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// Modified by OMP Pocket from OMP Mobile 0.9.3 (Rinai, Apache-2.0): wire the Pocket native guest services and local owner controls; Pocket does not take over terminals.
+// See ../UPSTREAM-SOURCES.md and ../../NOTICE.
+import {requirePocketRuntimeRoot,pocketRootPath,readPocketOwnerId,pocketDaemonFlags,takePocketLifetimeLease,notePocketOwnerEvent} from "./pocket-layout.mjs";
 import { isCooperativePath } from "./cooperative-live.mjs";
 import { approvalImages } from "./approval-media.mjs";
 import { approvalAnswer } from "./approvals.mjs";
@@ -30,19 +33,18 @@ import { copyArtifacts, isForkPoint, writeCut } from "./fork.mjs";
 import { RELAY_HEADER, RelayHost } from "./relay.mjs";
 import { Herdr } from "./herdr.mjs";
 import { HerdrSession } from "./herdr-session.mjs";
-import { DEFAULT_RELAY, hostCode, runRelayCli } from "./relay-control.mjs";
+import { DEFAULT_RELAY, hostCode } from "./relay-control.mjs";
 import { listSubagents, subagentDir, subagentTranscript } from "./subagents.mjs";
 import { listSessionFiles, sendSessionFile } from "./session-files.mjs";
-import { runRestartCli } from "./restart.mjs";
 import { UPLOAD_BODY_BYTES, Uploads, withFiles } from "./uploads.mjs";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PROTOCOL = 1;
-const DEFAULT_PORT = 7390;
-const DEFAULT_TOKEN_FILE = join(homedir(), ".omp-mobile", "token");
-const DEFAULT_REGISTRY_FILE = join(homedir(), ".omp-mobile", "sessions.json");
-const DEFAULT_STATE_FILE = join(homedir(), ".omp-mobile", "daemon.json");
-const DEFAULT_RELAY_DIR = join(homedir(), ".omp-mobile", "relay");
+const DEFAULT_PORT = 0;
+const DEFAULT_TOKEN_FILE = join(pocketRootPath(), "token");
+const DEFAULT_REGISTRY_FILE = join(pocketRootPath(), "sessions.json");
+const DEFAULT_STATE_FILE = join(pocketRootPath(), "daemon.json");
+const DEFAULT_RELAY_DIR = join(pocketRootPath(), "relay");
 const DEFAULT_OMP_HOME = join(homedir(), ".omp");
 const MAX_BODY = 256 * 1024;
 /** Terminal sessions listed next to the daemon's own, newest first. */
@@ -378,8 +380,7 @@ Relay commands (talk to the running daemon; same --state-file):
 
 function loadToken(options) {
   if (options.token) return options.token;
-  const envToken = process.env.OMP_MOBILE_TOKEN;
-  if (envToken) return envToken;
+  // Ambient Mobile credentials are never consumed by the Pocket distribution.
   try {
     const token = readFileSync(options.tokenFile, "utf8").trim();
     if (token.length >= 16) return token;
@@ -1002,7 +1003,7 @@ class Daemon {
     this.relay = new RelayHost({
       serverUrl,
       dir: this.options.relayDir,
-      name: `omp-mobile on ${hostname().replace(/\.local$/, "")}`,
+      name: `OMP Pocket on ${hostname().replace(/\.local$/, "")}`,
       version: VERSION,
       port: () => this.tunnelServer.address().port,
       token: this.token,
@@ -1021,8 +1022,19 @@ class Daemon {
     // OMP Mobile HTTPS relay or turn it into a native/raw WebSocket proxy.
     let nativeLocal, nativeService;
     try {
-      const { loadNativeCollabOwnerOptions } = await import("./native-collab-consent.mjs");
+      const { loadNativeCollabOwnerOptions,enableNativeCollab,getNativeConsentStatus } = await import("./native-collab-consent.mjs");
       const pluginHost = process.env.OMP_POCKET_PLUGIN_HOST === "1";
+      if(pluginHost){
+        const root=requirePocketRuntimeRoot();
+        if(this.options.relayDir!==join(root,"relay")||this.options.registryFile!==join(root,"sessions.json"))throw new Error("Pocket root mismatch");
+        const binding={dir:join(root,"native-collab"),relayDir:this.options.relayDir};
+        if(!getNativeConsentStatus(binding).enabled){
+          // Bind first, then publish the exact private port. Never probe or adopt a prior listener.
+          const {startNativeCollabLocalRelay}=await import("./native-collab-local-relay.mjs");
+          nativeLocal=await startNativeCollabLocalRelay({port:0});
+          enableNativeCollab({...binding,port:Number(new URL(nativeLocal.origin).port)});
+        }
+      }
       const consent = loadNativeCollabOwnerOptions({
         relayDir: this.options.relayDir ?? DEFAULT_RELAY_DIR,
         ...(pluginHost ? {
@@ -1043,23 +1055,38 @@ class Daemon {
           },
         } : {}),
       });
+      if(pluginHost && (!consent||[7390,7466].includes(consent.relayPort)))throw new Error("invalid private native port");
       if (consent) {
         // A missing/unrecognized generated encrypted sender leaves legacy
         // cooperation available, but must never fall back for native frames.
         await import("../vendor/dsh-remote-host-guarded.mjs");
         const { startNativeCollabLocalRelay } = await import("./native-collab-local-relay.mjs");
         const { createNativeCollabRoutes } = await import("./native-collab-routes.mjs");
-        nativeLocal = await startNativeCollabLocalRelay({port: consent.relayPort});
+        nativeLocal ??= await startNativeCollabLocalRelay({port: consent.relayPort});
         if (nativeLocal.origin !== consent.relayOrigin) throw new Error("unexpected relay origin");
         const defaultHistoryLayout = () =>
           pluginHost && process.env.OMP_POCKET_HISTORY_LAYOUT === "default-v1" &&
           this.options.ompHome === DEFAULT_OMP_HOME && isAbsolute(this.options.omp ?? "") &&
           checkDefaultHistoryLayout({home:homedir(),env:process.env});
         this.defaultHistoryLayout = defaultHistoryLayout;
+        let mobile;
+        if(pluginHost){
+          // Lazy: installing or running ordinary OMP Mobile never creates Pocket state.
+          try{
+            const {verifyPocketRuntimeRoot,readPocketOwnerId}=await import("./pocket-layout.mjs");
+            const root=verifyPocketRuntimeRoot(),owner=readPocketOwnerId();
+            if(root&&owner&&this.options.registryFile===join(root,"sessions.json")){
+              const {createPocketMobileHistory}=await import("./pocket-mobile-history.mjs");
+              mobile=createPocketMobileHistory({daemon:this,root,owner,
+                current:()=>verifyPocketRuntimeRoot()===root && readPocketOwnerId()===owner});
+            }
+          }catch{/* No trustworthy combined owner => native only. */}
+        }
         nativeService = createNativeCollabRoutes({
           relayOrigin: consent.relayOrigin,
           executable: this.options.omp ?? "omp",
           policy: consent.policy,
+          ...(mobile?{mobile}:{}),
           ...(pluginHost && isAbsolute(this.options.omp ?? "") ? {activeContext:{}} : {}),
           ...(defaultHistoryLayout() ? {
             history: {
@@ -1071,10 +1098,12 @@ class Daemon {
         });
         this.relay = new RelayHost({...this.relay.options, nativeCollab: nativeService});
         this.nativeLocal = nativeLocal;
+        this.mobileReadReady=()=>mobile?.current()===true;
       }
     } catch {
       try { await nativeService?.stop(); } catch { /* Preserve existing relay. */ }
       await nativeLocal?.stop().catch(() => undefined);
+      if(process.env.OMP_POCKET_PLUGIN_HOST==="1"){notePocketOwnerEvent("native-listener-unavailable");throw new Error("Pocket private native listener unavailable; no existing listener was adopted");}
       this.log("native Collab unavailable; existing Pocket relay remains enabled");
     }
     try {
@@ -1204,11 +1233,12 @@ class Daemon {
         relay: this.relay === undefined ? null : await this.relay.status(),
         ...(process.env.OMP_POCKET_PLUGIN_HOST === "1" && req.headers[RELAY_HEADER] !== "1"
           ? {
-              nativeReady: this.nativeLocal !== undefined, autoSessionSharingSupported: true,
+              pocketOwner:readPocketOwnerId(),nativeReady: this.nativeLocal !== undefined,nativePort:this.nativeLocal?Number(new URL(this.nativeLocal.origin).port):null, autoSessionSharingSupported: true,
               ...(req.headers[RELAY_HEADER]===undefined && req.socket.localAddress==="127.0.0.1" &&
                   req.socket.remoteAddress==="127.0.0.1" && req.headers.origin===undefined &&
                   req.headers.cookie===undefined && req.headers["sec-fetch-site"]===undefined
                 ? {pocketLogout:this.relay?.pocketLogoutStatus?.()} : {}),
+              mobileReadSupported:this.nativeLocal !== undefined && this.mobileReadReady?.()===true,
               historySupported: this.nativeLocal !== undefined && this.defaultHistoryLayout?.() === true,
               standingStatus: this.relay?.nativeCollab?.standingStatus?.() ?? "unavailable",
               standingDiagnostics: this.relay?.nativeCollab?.standingDiagnostics?.(),
@@ -2183,7 +2213,10 @@ class Daemon {
   }
 
   async listen() {
-    await new Promise((resolveListen) => this.server.listen(this.options.port, this.options.host, () => resolveListen()));
+    await new Promise((resolveListen,reject) => {
+      this.server.once("error",reject);this.server.listen(this.options.port,this.options.host,()=>{this.server.off("error",reject);resolveListen();});
+    });
+    this.options.port=this.server.address().port;
     if (this.relay !== undefined) await this.startRelay();
     // In the background: a missing herdr only means sessions open the old way.
     void this.herdr?.start();
@@ -2330,16 +2363,16 @@ function clearState(path) {
 }
 
 async function main() {
-  if (process.argv[2] === "relay") {
-    await runRelayCli(process.argv.slice(3));
-    return;
-  }
-  if (process.argv[2] === "restart") {
-    await runRestartCli(process.argv.slice(3));
-    return;
-  }
-  const options = parseArgs(process.argv.slice(2));
-  if (options.host === "tailscale") options.host = await tailscaleHost(options);
+  // Bundled server is an implementation detail of the Pocket supervisor, not a second Mobile CLI.
+  // In particular, do not dispatch restart/relay to an externally supplied state file or PID.
+  const argv=process.argv.slice(2),root=requirePocketRuntimeRoot(),flags=pocketDaemonFlags(root);
+  if(process.env.OMP_POCKET_PLUGIN_HOST!=="1"||process.env.BUN_BE_BUN!=="1"||process.cwd()!==root||
+     argv.length!==9+flags.length||argv[0]!=="--host"||argv[1]!=="127.0.0.1"||argv[2]!=="--relay"||
+     argv[4]!=="--no-qr"||argv[5]!=="--cwd"||!isAbsolute(argv[6])||argv[7]!=="--omp"||!isAbsolute(argv[8])||
+     !flags.every((v,i)=>v===argv[9+i]))throw new Error("Start with /pocket setup in a local OMP terminal.");
+  const origin=new URL(argv[3]);if(origin.protocol!=="https:"||origin.origin!==argv[3])throw new Error("Invalid Pocket origin");
+  takePocketLifetimeLease();
+  const options = parseArgs(argv);
   const token = loadToken(options);
   const identity = await resolveIdentity(options);
   const daemon = new Daemon(options, token, identity);
@@ -2347,31 +2380,11 @@ async function main() {
   const url = daemon.baseUrl();
   const pair = `omp-mobile://pair?url=${encodeURIComponent(url)}&token=${encodeURIComponent(token)}`;
   // `argv` and `cwd`: how to start it again (`omp-mobile restart`).
-  writeState(options.stateFile, { pid: process.pid, version: VERSION, url, pair, relay: options.relay || null, startedAt: daemon.startedAt, argv: process.argv.slice(2), cwd: process.cwd() });
-  console.log(`omp-mobile daemon ${VERSION}`);
-  console.log(`  listening  ${url}`);
-  console.log(`  cwd        ${options.cwd}`);
-  for (const line of identity.notes) (line.includes("WARNING") ? console.warn : console.log)(line);
-  console.log(`  token      ${token}`);
-  console.log(`  pair       ${pair}`);
-  if (daemon.relay !== undefined) {
-    const relay = await daemon.relay.status();
-    console.log(`  relay      ${relay.server} · ${relay.paired ? "paired" : "no phone paired yet"} · pair a phone: omp-mobile relay pair`);
-    if (relay.account !== undefined) console.log(`             account login: ${relay.account}`);
-  }
-  const tailnet = isTailnetAddress(options.host);
-  if (options.qr && (tailnet || daemon.relay === undefined)) {
-    console.log("");
-    console.log("  Scan with OMP on your phone (Machines > Scan to pair):");
-    console.log(renderQr(pair));
-    // The app accepts only tailnet addresses from a code; say so before the user tries.
-    if (!tailnet) {
-      console.log(`  note: ${options.host} is not a Tailscale address, so the app will refuse this code.`);
-      console.log("        Start with --host <this computer's Tailscale IP>, or --relay, to pair a phone.");
-    }
-  }
+  writeState(options.stateFile, { pid: process.pid, pocketOwner:readPocketOwnerId(), version: VERSION, url, pair, relay: options.relay || null, startedAt: daemon.startedAt, argv: process.argv.slice(2), cwd: process.cwd() });
+  notePocketOwnerEvent("ready");
+  // Do not print or retain the bearer, pair URL, or account in a host daemon log.
   const shutdown = async () => {
-    clearState(options.stateFile);
+    notePocketOwnerEvent("stopped");clearState(options.stateFile);
     await daemon.close();
     process.exit(0);
   };

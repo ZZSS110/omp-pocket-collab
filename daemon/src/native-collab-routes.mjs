@@ -10,8 +10,8 @@ const RESPONSE_GUARD = Symbol.for("omp.pocket.native.rpc.guard");
 const services = new WeakSet();
 export const isNativeCollabRoutes = (value) => services.has(value);
 export const isNativeCollabMethod = (m) =>
-  typeof m === "string" && (m === "omp.collab" || m.startsWith("omp.collab."));
-const methods = new Set(["omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
+  typeof m === "string" && (m === "omp.collab" || (m.startsWith("omp.collab.") || m==="omp.mobile" || m.startsWith("omp.mobile.")));
+const methods = new Set(["omp.mobile.history.list","omp.mobile.history.read","omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
 const accessOK = (v) => v === "control" || v === "view";
 const obj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const exact = (o, allowed, required = allowed) =>
@@ -135,6 +135,7 @@ export function createNativeCollabRoutes({
   listNow,
   runLink,
   activeContext, // optional daemon-local source; no remote host or path
+  mobile, // host-owned, no remote paths or executable
   history, // trusted host-supplied root, never remote parameters
 } = {}) {
   if (
@@ -326,6 +327,28 @@ export function createNativeCollabRoutes({
     c.budget--;
     c.pending++;
     try {
+      if (method==="omp.mobile.history.list" || method==="omp.mobile.history.read"){
+        const listing=method.endsWith(".list");
+        if(!exact(params,listing?["cursor"]:["ref","revision","cursor"],listing?[]:["ref","revision"]) ||
+            Object.values(params).some(v=>typeof v!=="string"||v.length!==32||!/^[a-zA-Z0-9_-]+$/.test(v)))throw fault("native_rpc_invalid");
+        if(!mobile||typeof policy.prepareMobile!=="function")throw fault("native_rpc_disabled");
+        if(c.readingMobile||archiveInFlight)throw fault("native_rpc_busy");c.readingMobile=true;
+        try{
+          const w=await policy.prepareMobile(c.peer);
+          const authorized=()=>current(c)&&w?.ok()===true&&mobile.current()===true;
+          if(!authorized())throw fault("native_rpc_denied");
+          if(archiveInFlight)throw fault("native_rpc_busy");
+          const at=archiveClock();c.archiveBudget??={tokens:4,at};
+          if(!takeArchive(c.archiveBudget,4,900,at)||!takeArchive(hostArchiveBudget,8,400,at))throw fault("native_rpc_busy");
+          archiveInFlight=c;
+          if(c.mobileWitness!==w){c.mobileBook=mobile.openBook(w.scope);c.mobileWitness=w;}
+          const b=c.mobileBook,op=b[listing?"list":"read"](params,authorized);
+          const preflight=()=>authorized()&&c.mobileBook===b&&op.fresh();
+          const guard=()=>{try{return preflight()&&op.guard()&&preflight();}catch{return false;}};
+          if(!preflight())throw fault("native_history_stale");
+          return Object.freeze({value:op.value,preflight,guard});
+        }finally{if(archiveInFlight===c)archiveInFlight=null;c.readingMobile=false;}
+      }
       if (method === "omp.collab.history.list" || method === "omp.collab.history.read") {
         const listing=method.endsWith(".list"),keys=listing?["cursor"]:["ref","revision","cursor"];
         if(!exact(params,keys,listing?[]:["ref","revision"])||Object.values(params).some(v=>typeof v!=="string"||!/^[a-zA-Z0-9_-]{32}$/.test(v)))throw fault("native_rpc_invalid");
@@ -370,10 +393,16 @@ export function createNativeCollabRoutes({
             hosts.push(Object.freeze({ ...r, grantedAccess: a }));
             proofs.push(g);
           }
-          const guard = () => mayList(c) && proofs.every((g) => g.ok());
+          let mobileWitness=null;
+          if(mobile&&mobile.current() && typeof policy.prepareMobile==="function"){
+            try{const w=await policy.prepareMobile(c.peer);if(w?.ok())mobileWitness=w;}catch{/* optional; never grants by fallback */}
+          }
+          const capabilities=[...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
+          const guard = () => mayList(c) && proofs.every((g) => g.ok()) &&
+            (!mobileWitness || (mobile.current() && mobileWitness.ok()));
           if (!guard()) throw fault("native_rpc_denied");
           policy.markDirectory?.(c.peer,hosts.length?"rooms":"empty");
-          return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts), ...(activeContext?{capabilities:["active-text-v1"]}:{}) }), guard);
+          return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts), ...(capabilities.length?{capabilities}:{}) }), guard);
         } finally {
           c.listing = false;
         }

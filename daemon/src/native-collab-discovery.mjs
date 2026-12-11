@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Metadata only. No link resolution, capability transport, session mutation, or PTY.
 // Source contract: can1357/oh-my-pi v19.4.9, cli/collab-cli.ts + collab/registry.ts.
+import {cleanPocketChildEnv} from "./pocket-layout.mjs";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute } from "node:path";
@@ -56,7 +57,7 @@ export function parseNativeCollabListing(bytes) {
 async function runLocalList(executable) {
   // Environment, account and cwd are established by the daemon operator, never
   // supplied by the remote caller. In particular don't search relative paths.
-  const env = { ...process.env, PATH: (process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter) };
+  const env = { ...cleanPocketChildEnv(process.env), PATH: (process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter) };
   // The daemon may be hosted inside OMP's embedded Bun. Its subprocess must
   // execute as the actual OMP CLI, not interpret 'collab' as a Bun entry point.
   delete env.BUN_BE_BUN;

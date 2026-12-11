@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Owner terminal ONLY. Start a new OMP TUI with a private per-process overlay.
 // No module-load work, no global/project edits, no remote route or process attachment.
+import {pocketRootPath,cleanPocketChildEnv} from "../daemon/src/pocket-layout.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {homedir} from "node:os";
@@ -19,7 +20,7 @@ const uuid=v=>typeof v==="string" && v.length===36 && /^[0-9a-f]{8}-[0-9a-f]{4}-
 const ACCESS=new Set(["view","control"]);
 const KEYS=["collab.autoStart","collab.relayUrl","collab.webUrl"];
 const safePath=p=>typeof p==="string"&&path.isAbsolute(p)&&p===path.normalize(p)&&!/[\u0000-\u001f\u007f]/u.test(p)&&p.length<4096;
-const envForOmp=env=>{const copy={...env};delete copy.BUN_BE_BUN;return copy;};
+const envForOmp=cleanPocketChildEnv;
 
 function authority(s){
   const origin=s?.relayOrigin,phone=s?.trustedPhone,match=/^ws:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/u.exec(typeof origin==="string"?origin:"");
@@ -132,7 +133,7 @@ function ambientOverlays(env,cwd,home){
 /** Local-only helper. readConsent/run/executable/paths are host-owned test/runtime
  * dependencies; no peer or payload may call this. The returned argv owns no keys.
  * All signed host consumers must STILL validate current scope when joining/sending. */
-export async function preparePocketAutoLaunch({readConsent,executable=process.execPath,cwd=process.cwd(),ownerDir=path.join(homedir(),".omp-mobile","native-collab"),
+export async function preparePocketAutoLaunch({readConsent,executable=process.execPath,cwd=process.cwd(),ownerDir=path.join(pocketRootPath(),"native-collab"),
   args=[],env=process.env,home=homedir(),run=runCli}={}) {
   need(typeof readConsent==="function"&&typeof run==="function"&&safePath(executable)&&safePath(cwd),"auto_launch_inspection");
   const safeArgs=validArgs(args),clean=envForOmp(env),probes={...clean};delete probes.PI_CONFIG_FILES;
@@ -210,7 +211,11 @@ async function main(){
   const ownerArgs=pocketLocalTuiArgs(raw);
   const {getNativeConsentStatus}=await import("../daemon/src/native-collab-consent.mjs");
   const readConsent=()=>getNativeConsentStatus();
-  const plan=await preparePocketAutoLaunch({readConsent,args:ownerArgs});
+  const {getHost}=await import("./host-supervisor.mjs");
+  const host=await getHost({operation:"status"});const checked=async()=>{
+    const s=await host.status();need(s?.running===true&&s.nativeReady===true,"auto_launch_not_enrolled");
+  };await checked();
+  const plan=await preparePocketAutoLaunch({readConsent,args:ownerArgs});await checked();
   plan.recheck();
   fs.writeSync(2,"OMP Pocket：此终端接下来运行的 OMP 已选择本机协作。会话切换仍沿用此设置；进入私有项目请退出此进程并用原来的 omp。\n");
   // Replace only THIS new local launcher, retaining its foreground TTY. No

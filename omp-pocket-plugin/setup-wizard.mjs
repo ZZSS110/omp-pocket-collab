@@ -9,7 +9,7 @@ const selected = s => s?.enabled===true && s.trustedPhone?.paired===true &&
   ["view","control"].includes(s.trustedPhone.access) && devices(s).find(d=>d.deviceId===s.trustedPhone.deviceId);
 const same = (a,b) => a && b && a.deviceId===b.deviceId && a.fingerprint===b.fingerprint;
 
-export function createPocketSetupWizard({login,readConsent,enableAuto,inspectShortcut,installShortcut,launchHint}) {
+export function createPocketSetupWizard({login,readConsent,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint}) {
   let busy=false;
   return async (line,ctx) => {
     const ui=ctx?.ui;
@@ -75,6 +75,21 @@ export function createPocketSetupWizard({login,readConsent,enableAuto,inspectSho
         return true;
       };
       if(!(await stillAuthorized()))return;
+      if(typeof setMobile==="function" && await ticket.mobileReady?.()===true){
+        const shown=readConsent();
+        if(!same(phone,selected(shown))){say("手机身份有变，未设置内置 Mobile。","warning");return;}
+        if(shown.mobileEnabled===true){
+          say("已保留这部手机的内置 Mobile 只读模式。用 /pocket mobile off 可以关闭。");
+        }else{
+          const pick=await ui.input("可选：为同一部手机开启内置 Mobile 吗？手机指纹："+phone.fingerprint+"。它只能查看你在电脑上明确保存给这部手机的文字快照；不会恢复已关闭的进程、接管桌面、读取原版 Mobile 配置或开启全部 OMP 历史。开启请输入 MOBILE，Esc 跳过。","可留空跳过");
+          if(pick==="MOBILE"){
+            if(!(await stillAuthorized()))return;
+            await setMobile({deviceId:phone.deviceId,enabled:true,serverUrl:ticket.origin},shown);
+            say("已为这部手机开启桌面快照，只读，不用另装 Mobile 插件。用 /pocket mobile off 关闭。");
+            if(typeof saveMobile==="function")await saveMobile(ctx);
+          }
+        }
+      }
       const fallback=()=>say("保留当前授权。要启动新的协作会话，在工作目录的普通终端复制运行：\n"+launchHint()+"\n当前未共享的旧会话不会被接管。");
       const finish=()=>say("3/3 本机设置完成。在工作目录的普通终端运行 ~/.local/bin/omp-pocket；手机通过同账号与设备身份验证后，从首页加入。无需修改 PATH；旧会话不会被接管。");
       let status;

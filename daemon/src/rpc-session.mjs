@@ -1,3 +1,4 @@
+import {cleanPocketChildEnv} from "./pocket-layout.mjs";
 import { validateApproval } from "./approvals.mjs";
 /**
  * One OMP process in RPC mode (`omp --mode rpc`).
@@ -21,8 +22,7 @@ const CLOSE_WAIT_MS = 10_000;
  * embedded Bun with it set, and a child omp that inherits it would run as Bun.
  */
 function withoutBunFlag(env) {
-  const { BUN_BE_BUN: _ignored, ...rest } = env;
-  return rest;
+  return cleanPocketChildEnv(env);
 }
 const REQUEST_TIMEOUT_MS = 60_000;
 /** `get_subagents` reads OMP's in-memory roster: a slow answer means a busy omp, and the files answer without it. */

@@ -2,6 +2,7 @@
 // Local-only bridge primitive. Never mount this directly as a remote route.
 // Upstream v19.4.9: coding-agent/src/cli/collab-cli.ts, collab/registry.ts,
 // collab/protocol.ts#formatCollabWebLink and wire/src/index.ts#formatCollabLink.
+import {cleanPocketChildEnv} from "./pocket-layout.mjs";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute } from "node:path";
@@ -65,7 +66,7 @@ function unwrap(data, origin, listing, access) {
   return {roomId:m[1], secret};
 }
 async function runLocalCli(executable, argv, maxBuffer) {
-  const env = {...process.env, PATH:(process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter)};
+  const env = {...cleanPocketChildEnv(process.env), PATH:(process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter)};
   delete env.BUN_BE_BUN; // use the actual OMP CLI, not its embedded Bun personality
   if (!isAbsolute(executable) && !env.PATH) fail("native_room_unavailable");
   try {

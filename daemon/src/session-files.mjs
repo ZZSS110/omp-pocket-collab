@@ -62,7 +62,7 @@ const KEY_KINDS = new Set(["api", "private", "secret", "access", "signing", "mas
 export const SENSITIVE_DIRS = [
   [".ssh"], [".aws"], [".gnupg"], [".kube"], [".docker"], [".azure"], [".password-store"],
   [".config", "gh"], [".config", "gcloud"], [".config", "op"], [".local", "share", "keyrings"],
-  [".git"], [".omp"], [".omp-mobile"], [".codex"], [".claude"], [".gemini"],
+  [".git"], [".omp"], [".omp-mobile"], [".omp-pocket"], [".codex"], [".claude"], [".gemini"],
   ["library", "keychains"], ["library", "cookies"], ["library", "safari"], ["library", "containers", "com.apple.safari"],
   ...["google", "chromium", "bravesoftware", "microsoft edge", "firefox", "arc", "vivaldi", "1password", "bitwarden"].map((app) => ["library", "application support", app]),
   [".mozilla"], [".config", "google-chrome"], [".config", "chromium"], [".config", "bravesoftware"], [".config", "microsoft-edge"],

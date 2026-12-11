@@ -1,3 +1,5 @@
+// Modified by OMP Pocket from OMP Mobile 0.9.3 (Rinai, Apache-2.0): add authenticated Pocket cooperation, lease-bound delivery and local sign-out guards.
+// See ../UPSTREAM-SOURCES.md and ../../NOTICE.
 /**
  * The daemon as a DSH Remote Host: it registers with a relay server (by
  * default the public https://dsh.r2049.cn of ds-harness-remote) through
@@ -104,6 +106,9 @@ export function createTunnelRouter(target, send, trusted) {
     const method = typeof params.method === "string" ? params.method.toUpperCase() : "GET";
     if (!METHODS.has(method)) throw new TunnelError("INVALID_MESSAGE", "Invalid method.");
     const url = tunnelPath(params.path);
+    // Pocket does not expose Mobile's legacy generic bearer as a phone capability.
+    if(trusted?.pocketOwned===true && !(method==="GET"&&params.path==="/hello"&&params.body===undefined) &&
+       !isCooperativePath(url.pathname)) throw new TunnelError("METHOD_NOT_ALLOWED","Pocket typed operations only.");
     if (isCooperativePath(url.pathname)) {
       // Never use the broad local daemon bearer as evidence of a paired phone identity.
       // These routes are intercepted BEFORE the generic legacy HTTP tunnel.
@@ -199,6 +204,7 @@ export function createTunnelRouter(target, send, trusted) {
   };
 
   const openWs = (params) => {
+    if(trusted?.pocketOwned===true)throw new TunnelError("METHOD_NOT_ALLOWED","Pocket typed operations only.");
     claim(params.id);
     const { id } = params;
     const url = tunnelPath(params.path);
@@ -271,7 +277,7 @@ export function createTunnelRouter(target, send, trusted) {
           // Only the locally constructed, explicitly authorized archive preflight
           // may skip the synchronous lease probe while parked in a send queue.
           // Other RPC guards keep their full zero-argument behavior everywhere.
-          const phasedRead = method === "omp.collab.history.list" || method === "omp.collab.history.read" || method === "omp.collab.context";
+          const phasedRead = method==="omp.mobile.history.list" || method==="omp.mobile.history.read" || method === "omp.collab.history.list" || method === "omp.collab.history.read" || method === "omp.collab.context";
           const delivery = phasedRead && typeof preflight === "function" && typeof guard === "function"
             ? Object.defineProperty(
                 phase => !closed && current() && (phase === Symbol.for("omp.pocket.native.send.queue") ? preflight() : guard()) === true,
@@ -390,7 +396,7 @@ export class RelayHost {
       (peer, send) => {
         const epoch=this.pocketEpoch;
         return createTunnelRouter({ port: this.options.port(), token: this.options.token }, send,
-          {cooperative:this.cooperative, peer, nativeCollab:native,
+          {cooperative:this.cooperative, peer, nativeCollab:native,pocketOwned:this.pocketOwned===true,
            current:()=>!this.pocketOwned || !this.pocketBlocked && this.pocketEpoch===epoch});
       },
       this.logger,

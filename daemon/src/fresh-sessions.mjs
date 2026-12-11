@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Local-owner opt-in. Call ONLY from the existing pinned-Noise peer router (never bearer HTTP).
 // This component has no process/terminal input, resume, kill, shell or takeover method.
+import {cleanPocketChildEnv} from "./pocket-layout.mjs";
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {homedir} from 'node:os';
@@ -156,7 +157,7 @@ function specFor(dir,policy,w,sessionId) {
 }
 function launch(spec) {
   // The daemon may run via the official OMP binary with BUN_BE_BUN=1. The child must be an OMP TUI, not Bun.
-  const childEnv={...process.env};delete childEnv.BUN_BE_BUN;delete childEnv.TMUX;delete childEnv.TMUX_PANE;
+  const childEnv=cleanPocketChildEnv(process.env);delete childEnv.TMUX;delete childEnv.TMUX_PANE;
   return new Promise((ok,bad)=>execFile(spec.file,spec.args,{
     timeout:7000,windowsHide:true,maxBuffer:32768,shell:false,cwd:'/',
     // OMP lives in its own detached tmux server, unrelated to any caller's active tmux client.

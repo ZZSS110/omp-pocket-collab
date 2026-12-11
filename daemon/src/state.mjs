@@ -1,9 +1,10 @@
 /** The running daemon's state file, as `/mobile` and `omp-mobile relay` read it. */
+import {pocketRootPath} from "./pocket-layout.mjs";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const STATE_FILE = join(homedir(), ".omp-mobile", "daemon.json");
+export const STATE_FILE = join(pocketRootPath(), "daemon.json");
 
 /**
  * The running daemon's record, if its process is alive.

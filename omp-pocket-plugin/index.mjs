@@ -5,6 +5,7 @@ import { createPocketSetupHandler } from "./setup-command.mjs";
 import { getHost } from "./host-supervisor.mjs";
 import { createPocketAutoCommand } from "./auto-command.mjs";
 import { pocketRuntimeIdentityError } from "./runtime-policy.mjs";
+import {savePocketMobileFromTui} from "./mobile-owner-save.mjs";
 import { createPocketSetupWizard } from "./setup-wizard.mjs";
 import { installPocketShortcut, inspectPocketShortcut } from "./auto-shortcut.mjs";
 import { createHistoryCommand } from "./history-command.mjs";
@@ -19,6 +20,8 @@ import {
   getNativeConsentStatus,
   grantNativeCollab,
   setNativeHistoryAccess,
+  setNativeMobileReadAccess,
+  getMobileOwnerWitness,
   enableNativeTrustedPhone,
   disableNativeTrustedPhone,
   listNativeCollabLocalRooms,
@@ -53,13 +56,18 @@ export function createPocketExtension({
   enableAuto = enableNativeTrustedPhone,
   disableAuto = disableNativeTrustedPhone,
   setHistory = setNativeHistoryAccess,
+  setMobile = setNativeMobileReadAccess,
+  saveMobile = async ctx=>{
+    const {verifyPocketRuntimeRoot,readPocketOwnerId}=await import("../daemon/src/pocket-layout.mjs");
+    return savePocketMobileFromTui(ctx,{root:verifyPocketRuntimeRoot,owner:readPocketOwnerId,read:getMobileOwnerWitness});
+  },
   inspectShortcut = inspectPocketShortcut,
   installShortcut = installPocketShortcut,
 } = {}) {
   return function pocketExtension(omp) {
     installContextSource(omp);
     const setup = createPocketSetupHandler({ getHost: host });
-    const wizard = createPocketSetupWizard({login:setup,readConsent,enableAuto,inspectShortcut,installShortcut,launchHint});
+    const wizard = createPocketSetupWizard({login:setup,readConsent,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint});
     const logout = createPocketLogoutCommand({getHost:host});
     const hostStatus = async (ctx) => {
       try {
@@ -91,6 +99,16 @@ export function createPocketExtension({
       async handler(args, ctx) {
         const input = typeof args === "string" ? args.trim() : "";
         if (/^setup(?:\s|$)/u.test(input)) return wizard(input,ctx);
+        if (/^mobile(?:\s|$)/u.test(input)) {
+          if(ctx.mode!=="tui"||ctx.hasUI!==true||ctx.agent?.kind!=="main"||typeof ctx.ui?.input!=="function")return;
+          if(input==="mobile save")return saveMobile(ctx);
+          const s=readConsent();
+          if(input==="mobile off" && s.trustedPhone?.deviceId) {
+            setMobile({deviceId:s.trustedPhone.deviceId,enabled:false},s);
+            ctx.ui.notify("OMP Pocket：已关闭内置 Mobile 读取；不会关闭或打断桌面会话。","info");
+          }else ctx.ui.notify("OMP Pocket：内置 Mobile 只读"+(s.mobileEnabled?"已开启":"未开启")+"。用 /pocket setup 核对手机并选择开启；用 /pocket mobile off 关闭。","info");
+          return;
+        }
         if (/^logout(?:\s|$)/u.test(input)) return logout(input,ctx);
         if (/^history(?:\s|$)/u.test(input)) return history(input, ctx);
         if (input === "auto shortcut") {

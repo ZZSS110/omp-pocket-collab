@@ -3,7 +3,8 @@
 // (packages/plugin host-pairing, server-connection, connection-controller, identity-store,
 // server-api, server-credentials, logging; packages/protocol, crypto, webrtc), bundled with
 // zod, @noble/*, @lukeburns/clatterjs, @deepseek-ai/cosmokit and @deepseek-ai/schemastery
-// (all MIT). Not edited here; see LICENSE.dsh-remote and README.md in this directory.
+// (MIT). MODIFIED BY OMP POCKET: room-bound encrypted response/event delivery checks.
+// Sources and notices: ../UPSTREAM-SOURCES.md, LICENSE.dsh-remote and BUNDLED-TRANSITIVE-NOTICES.txt.
 // packages/plugin/src/host-pairing.ts
 import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, hkdfSync, randomBytes as randomBytes7, createCipheriv, createDecipheriv } from "node:crypto";
 import { join as join2 } from "node:path";

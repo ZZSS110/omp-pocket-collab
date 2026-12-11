@@ -13,3 +13,5 @@ entry that re-exports `HostPairing`, `HostServerConnection`, `ConnectionControll
 standalone OMP run this checkout without npm or downloads (Bun already implements
 `ws`). See `LICENSE.qrcode-generator`. When updating it, validate the tarball
 against the lockfile's SHA-512 and copy that one module and its license.
+
+The separate dsh-remote-host-guarded.mjs is a Pocket-modified derivative with room-bound response/event delivery checks; only the unguarded dsh-remote-host.mjs is unmodified upstream bytes. BUNDLED-TRANSITIVE-NOTICES.txt applies to both. See ../UPSTREAM-SOURCES.md.

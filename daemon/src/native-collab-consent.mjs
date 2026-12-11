@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Owner-local enrollment and revocable grants for the private native Collab bridge.
 // Do not expose the enrollment functions or policy.connect through any RPC route.
+import {requirePocketRuntimeRoot} from "./pocket-layout.mjs";
 import * as fs from "node:fs";
-import { homedir } from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createNativeCollabDiscovery } from "./native-collab-discovery.mjs";
@@ -22,7 +22,7 @@ const hex=x=>typeof x==="string"&&x.length===64&&/^[a-f0-9]+$/.test(x);
 const fail=code=>{const e=new Error(code);e.code=code;throw e;};
 const need=(ok,code="native_consent_invalid")=>{if(!ok)fail(code);};
 export function nativeConsentPaths({dir,relayDir}={}) {
-  return {dir:dir??path.join(homedir(),".omp-mobile","native-collab"),relayDir:relayDir??path.join(homedir(),".omp-mobile","relay")};
+  return {dir:dir??path.join(requirePocketRuntimeRoot(),"native-collab"),relayDir:relayDir??path.join(requirePocketRuntimeRoot(),"relay")};
 }
 const configPath=d=>path.join(d,"consent.json");
 // A local interactive confirmation pins what the operator actually saw, not
@@ -230,26 +230,29 @@ export function enableNativeTrustedPhone(opts={},displayedStatus){
 // History is an independent opt-in for one exact standing enrollment, never a
 // side effect of an existing room or account grant. Kept separate for beta.5 readers.
 function historyRecord(x){need(exact(x,["version","epoch","standing","scope"])&&x.version===1&&uuid(x.epoch)&&uuid(x.standing)&&uuid(x.scope),"native_consent_storage");return x;}
-const historyPath=d=>path.join(d,"history.json");
-function historyScope(d,epoch,rule,c){
+const historyPath=(d,mobile=false)=>path.join(d,mobile?"pocket-mobile-read.json":"history.json");
+function historyScope(d,epoch,rule,c,mobile=false){
   if(!rule)return null;
-  try{const h=privateJson(historyPath(d),historyRecord,c);return h.epoch===epoch&&h.standing===rule.id?h.scope:null;}catch{return null;}
+  try{const h=privateJson(historyPath(d,mobile),historyRecord,c);return h.epoch===epoch&&h.standing===rule.id?h.scope:null;}catch{return null;}
 }
-export function setNativeHistoryAccess(opts={},shown){
+// A distinct owner decision for snapshots exported to this phone, not the full OMP archive.
+export function setNativeMobileReadAccess(opts={}, shown){return setBoundReadAccess(opts,shown,true);}
+export function setNativeHistoryAccess(opts={},shown){return setBoundReadAccess(opts,shown,false);}
+function setBoundReadAccess(opts,shown,mobile){
   const {dir,relayDir}=nativeConsentPaths(opts),{deviceId,enabled}=opts;need(uuid(deviceId)&&typeof enabled==="boolean");
   return withLock(dir,()=>{
     const x=readConfig(dir),display=displayedConfig(x,shown),w=x.trustedPhone;need(x.hostBinding===readHost(relayDir)&&w?.deviceId===deviceId,"native_consent_changed");
     // The picker is local and must represent the same underlying history ON/OFF revision.
-    const prev=historyScope(dir,x.epoch,w);need(display.historyScope===prev,"native_consent_changed");
-    if(!enabled){try{fs.unlinkSync(historyPath(dir));}catch(e){if(e?.code!=="ENOENT")throw e;}return Object.freeze({enabled:false});}
+    const prev=historyScope(dir,x.epoch,w,undefined,mobile);need((mobile?display.mobileScope:display.historyScope)===prev,"native_consent_changed");
+    if(!enabled){try{fs.unlinkSync(historyPath(dir,mobile));}catch(e){if(e?.code!=="ENOENT")throw e;}return Object.freeze({enabled:false});}
     assertPocketSignIn(relayDir); const p=readPeers(relayDir).get(deviceId),auth=localAccount(relayDir);
     need(p&&p.binding===w.binding&&display.pins.get(deviceId)===p.binding&&auth&&auth.hostId===privateJson(path.join(relayDir,"device.json"),v=>v.deviceId)&&
       auth.binding===w.accountBinding&&auth.binding===display.accountBinding&&auth.refreshUntil>Date.now()+30000&&p.membershipId===auth.marker&&
       (opts.serverUrl===undefined||exactAccountOrigin(opts.serverUrl)===auth.origin),"native_consent_account");
     if(!prev){
       const h=historyRecord({version:1,epoch:x.epoch,standing:w.id,scope:randomUUID()});
-      const tmp=path.join(dir,".history-"+randomUUID()),fd=fs.openSync(tmp,"wx",0o600);
-      try{try{fs.writeFileSync(fd,JSON.stringify(h)+"\n");fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(tmp,historyPath(dir));}
+      const tmp=path.join(dir,(mobile?".mobile-read-":".history-")+randomUUID()),fd=fs.openSync(tmp,"wx",0o600);
+      try{try{fs.writeFileSync(fd,JSON.stringify(h)+"\n");fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(tmp,historyPath(dir,mobile));}
       finally{try{fs.unlinkSync(tmp);}catch(e){if(e?.code!=="ENOENT")throw e;}}
     }return Object.freeze({enabled:true});
   });
@@ -320,16 +323,24 @@ export function getNativeConsentStatus(opts={}) {
   let pins;try{pins=readPeers(relayDir);}catch(e){if(e?.code!=="ENOENT")throw e;pins=new Map();}
   const now=Date.now(),auth=x?localAccount(relayDir):null;
   const scope=x?historyScope(dir,x.epoch,x.trustedPhone):null;
-  const result={enabled:!!x,historyEnabled:!!scope,relayOrigin:x?"ws://127.0.0.1:"+x.port:null,
+  const mobileScope=x&&historyScope(dir,x.epoch,x.trustedPhone,undefined,true);
+  const result={enabled:!!x,historyEnabled:!!scope,mobileEnabled:!!mobileScope,relayOrigin:x?"ws://127.0.0.1:"+x.port:null,
     devices:[...pins.values()].map(({id,name,fingerprint})=>({deviceId:id,name,fingerprint})),
     trustedPhone:x?.trustedPhone ? Object.freeze({deviceId:x.trustedPhone.deviceId,access:x.trustedPhone.access,
       paired:!!auth&&auth.refreshUntil>now&&auth.binding===x.trustedPhone.accountBinding&&pins.get(x.trustedPhone.deviceId)?.membershipId===auth.marker&&pins.get(x.trustedPhone.deviceId)?.binding===x.trustedPhone.binding}) : null,
     grants:(x?.grants??[]).filter(g=>g.issuedAt<=now&&g.expiresAt>now&&pins.get(g.deviceId)?.binding===g.binding)
       .map(({deviceId,instanceId,generation,access,expiresAt})=>({deviceId,instanceId,generation,access,expiresAt}))};
-  if(x)pickerProofs.set(result,{historyScope:scope,epoch:x.epoch,revision:x.revision,accountBinding:auth?.binding??null,pins:new Map([...pins].map(([id,p])=>[id,p.binding]))});
+  if(x)pickerProofs.set(result,{historyScope:scope,mobileScope,epoch:x.epoch,revision:x.revision,accountBinding:auth?.binding??null,pins:new Map([...pins].map(([id,p])=>[id,p.binding]))});
   return result;
 }
 
+// Protected current picker state for a local desktop snapshot, never handset input.
+export function getMobileOwnerWitness(opts={}){
+  const s=getNativeConsentStatus(opts),p=pickerProofs.get(s),t=s.trustedPhone;
+  const device=s.devices.find(x=>x.deviceId===t?.deviceId);
+  if(!s.mobileEnabled||!t?.paired||!device||!uuid(p?.mobileScope))return null;
+  return {scope:p.mobileScope,deviceId:t.deviceId,fingerprint:device.fingerprint};
+}
 /** Root calls once per trusted host+relay identity; disable/malformed = no listener. */
 export function loadNativeCollabOwnerOptions(opts={}) {
   const {dir,relayDir}=nativeConsentPaths(opts),cache=new Map();let boot;
@@ -432,6 +443,18 @@ export function loadNativeCollabOwnerOptions(opts={}) {
           return !!now?.rule && now.s===q.s && now.s.directoryKey===key && now.rule.id===q.rule.id && historyScope(dir,epoch,now.rule,cache)===scope;
         }});q.s.history=h;
       }return q.s.history;
+    },
+    async prepareMobile(peer){
+      // Neither a room grant nor historic archive consent authorizes a Mobile record or account query.
+      const b=bound(peer),scope=b?.candidate&&historyScope(dir,epoch,b.candidate,cache,true);if(!scope)return null;
+      await policy.prepareDirectory(peer);
+      const q=bound(peer);if(!q?.rule||q.s!==b.s||q.rule.id!==b.candidate.id||historyScope(dir,epoch,q.rule,cache,true)!==scope)return null;
+      if(q.s.mobileRead?.scope!==scope || q.s.mobileRead?.key!==q.s.directoryKey){
+        const key=q.s.directoryKey,h=Object.freeze({scope,key,ok:()=>{
+          const now=bound(peer);
+          return !!now?.rule && now.s===q.s && now.s.directoryKey===key && now.rule.id===q.rule.id && historyScope(dir,epoch,now.rule,cache,true)===scope;
+        }});q.s.mobileRead=h;
+      }return q.s.mobileRead;
     },
     // Status is safe for the local owner only; never sent via remote directory responses.
     standingStatus(){try{const w=liveConfig().trustedPhone;if(!w)return "disabled";const s=devices.get(w.deviceId);
