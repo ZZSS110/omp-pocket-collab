@@ -1,6 +1,6 @@
 # Review ONLY. Proposed replacement for .github/workflows/ci.yml ON THE NAMED TEMPORARY BRANCH ONLY.
 # No checkout, third-party action, secret, user source, write token, artifact or deployment.
-name: OMP Pocket single-use repaired stock child experiment
+name: OMP Pocket single-use three-lane stock child experiment
 on:
   workflow_dispatch:
     inputs:
@@ -9,21 +9,21 @@ on:
         required: true
         type: string
       approval:
-        description: Enter RUN-STOCK-REPAIR-ONCE
+        description: Enter RUN-STOCK-THREE-LANES-ONCE
         required: true
         type: string
 permissions: {}
 concurrency:
-  group: pocket-stock-child-19-4-11-repair-one
+  group: pocket-stock-child-19-4-11-three-lanes-one
   cancel-in-progress: false
 jobs:
   one:
     if: >-
       ${{ github.repository == 'ZZSS110/omp-pocket-collab' &&
-          github.ref == 'refs/heads/qa/stock-child-19.4.11-repair-once' &&
+          github.ref == 'refs/heads/qa/stock-child-19.4.11-three-lanes-once' &&
           github.event_name == 'workflow_dispatch' &&
           github.sha == inputs.reviewed_commit &&
-          inputs.approval == 'RUN-STOCK-REPAIR-ONCE' &&
+          inputs.approval == 'RUN-STOCK-THREE-LANES-ONCE' &&
           github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -44,7 +44,7 @@ jobs:
           get() { curl -qfsSL --connect-timeout 10 --max-time 150 --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
           gate="https://raw.githubusercontent.com/ZZSS110/omp-pocket-collab/$GITHUB_SHA"
           get "$gate/qa/stock-child-fixture.py" "$base/input/fixture.py"
-          echo "fbbb22181b4fe8487409aa3fec6cbfc68d1a1cbd36b2a9dc327ec235a4e626da  $base/input/fixture.py" | sha256sum -c -
+          echo "7ac807eb8e096750d4b0df92aefb4f58cdad75d13c75465a61a7783afea30080  $base/input/fixture.py" | sha256sum -c -
           tag=466650e50829dfbc461ec28540dc2394d9cabe0f
           get "https://raw.githubusercontent.com/can1357/oh-my-pi/$tag/packages/coding-agent/src/cli/build-manifest.ts" build-manifest.ts
           test "$(git hash-object build-manifest.ts)" = "632809b9d58833a06d06b72f9cd5cac64dd474a2"

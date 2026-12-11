@@ -1,5 +1,5 @@
 """Review-only stock-child experiment. No service, app, takeover or generic input route."""
-import contextlib, fcntl, hashlib, http.server, json, os, re, signal, socket, stat, subprocess as sp, sys, tempfile, threading, time, uuid
+import datetime, contextlib, fcntl, hashlib, http.server, json, os, re, signal, socket, stat, subprocess as sp, sys, tempfile, threading, time, uuid
 from pathlib import Path
 
 BIN=Path('/gate/omp')
@@ -165,7 +165,7 @@ class Worker:
         args=[str(BIN),'--mode','rpc-ui','--no-tools','--no-pty','--offline','--cwd',str(cwd),'--model','pocket-fixture/fixed','--system-prompt','Return the fixed synthetic response.','--thinking','off']
         if dir is not None:args+=['--session-dir',str(dir)]
         self.p=sp.Popen(args,env=env,cwd=cwd,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL)
-        self.pin=process_id(self.p);self.ticket=None;self.result=None;self.late=False
+        self.clean_exit=False;self.pin=process_id(self.p);self.ticket=None;self.result=None;self.late=False
     def __enter__(self):return self
     def __exit__(self,*_):
         self.p.stdin.close()
@@ -174,7 +174,7 @@ class Worker:
             self.p.terminate()
             try:self.p.wait(3)
             except sp.TimeoutExpired:self.p.kill();self.p.wait(3)
-        self.p.stdout.close()
+        self.p.stdout.close();self.clean_exit=self.p.returncode==0
     def rpc(self,kind,**kw):
         req(kind in ('prompt','get_state','get_messages','get_tree','set_session_name','new_session'),'unknown-rpc')
         if kind=='prompt':req(set(kw)=={'message'} and eligibility(kw.get('message')) and self.ticket is None,'not-test-prompt')
@@ -249,25 +249,65 @@ def journal(w, sessiondir, wd, marker):
 def lease(env,wd,sid,held):
     p=sp.run([BIN,'session','lease','--json','--',sid],stdin=sp.DEVNULL,capture_output=True,env=env,cwd=wd,timeout=18)
     req(p.returncode==0 and json.loads(p.stdout)=={'held':[sid] if held else [],'unknown':[]},'lease-cli-mismatch')
+def iso(v):
+    if not isinstance(v,str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z',v):return False
+    try:datetime.datetime.fromisoformat(v);return True
+    except ValueError:return False
+def parse_line(b):
+    def nodup(items):
+        out={}
+        for k,v in items:req(k not in out,'duplicate-object-field');out[k]=v
+        return out
+    return json.loads(b,object_pairs_hook=nodup)
+def kind(r):
+    if not isinstance(r,dict):return 'other'
+    k=r.get('type')
+    if k=='custom':return {'session_activation':'session_activation','session_exit':'session_exit'}.get(r.get('customType') if isinstance(r.get('customType'),str) else None,'other')
+    return k if k in ('thinking_level_change','service_tier_change','message') else 'other'
+def record_kinds(label,rows):
+    out=[kind(r) for r in rows[:9]]
+    trace[label+'_kinds']=out;trace[label+'_count']=bounded(len(rows));trace[label+'_duplicate_kind']=len(set(out))!=len(out)
+def metadata(rows,parent=None,phase='blank',seen=()):
+    # Compiled .11 + empty build-label environment emits {version} only.
+    # Never accept generic custom data, arbitrary selector contents, tools or user messages.
+    common={'type','id','parentId','timestamp','runtime'};seen=set(seen);order=-1
+    known=['session_activation','thinking_level_change','service_tier_change']
+    record_kinds(phase,rows)
+    req(len(rows)<=3,'metadata-sequence-limit')
+    for r in rows:
+        k=kind(r);req(k in known and known.index(k)>order,'not-exact-startup-metadata');order=known.index(k)
+        fields={'session_activation':{'customType'},'thinking_level_change':{'thinkingLevel','configured'},'service_tier_change':{'serviceTier'}}[k]
+        req(set(r)==common|fields and r['runtime']=={'version':'19.4.11'} and iso(r['timestamp']),'startup-metadata-fields')
+        req(isinstance(r['id'],str) and re.fullmatch('[a-f0-9]{8,32}',r['id']) and r['id'] not in seen and r['parentId']==parent,'startup-metadata-ancestry')
+        if k=='session_activation':req(r['customType']=='session_activation','not-activation')
+        elif k=='thinking_level_change':req(all(r[f] in (None,'off') for f in fields),'not-fixture-thinking')
+        else:req(r['serviceTier'] is None,'not-fixture-tier')
+        parent=r['id'];seen.add(parent)
+    return parent
 def blank_rows(raw,i,wd):
     lines=raw.splitlines(keepends=True)
-    req(len(lines)>=2 and len(lines[0])==256 and all(ln.endswith(b'\n') for ln in lines),'blank-journal-framing')
-    t,h,*rows=[json.loads(line) for line in lines]
-    req(set(t)=={'type','v','title','updatedAt','pad'} and t['type']=='title' and t['v']==1 and t['title']=='' and isinstance(t['updatedAt'],str) and re.fullmatch(' *',t['pad']),'blank-title-not-empty')
-    req(set(h)=={'type','version','id','timestamp','cwd'} and h['type']=='session' and h['version']==3 and h['id']==i and h['cwd']==str(wd) and isinstance(h['timestamp'],str),'blank-wrong-header')
-    seen=set();types=set();leaf=None
-    for r in rows:
-        k=r.get('type')
-        req(k in ('thinking_level_change','service_tier_change') and k not in types,'blank-not-just-metadata')
-        fields={'thinkingLevel','configured'} if k=='thinking_level_change' else {'serviceTier'}
-        req(not (set(r)-{'type','id','parentId','runtime','timestamp'}-fields) and fields<=set(r),'blank-metadata-fields')
-        if k=='thinking_level_change':req(all(r[f] in (None,'off') for f in fields),'blank-non-fixture-thinking')
-        else:req(r['serviceTier'] is None or r['serviceTier']=={},'blank-non-fixture-tier')
-        req(isinstance(r.get('timestamp'),str) and isinstance(r.get('id'),str) and bool(r['id']) and r['id'] not in seen and 'parentId' in r and r['parentId']==leaf,'blank-nonlinear-ancestry')
-        if 'runtime' in r:
-            req(isinstance(r['runtime'],dict) and r['runtime'].get('version')=='19.4.11' and set(r['runtime'])<={'version','branch','commit','diff','label'},'blank-runtime')
-        leaf=r['id'];seen.add(leaf);types.add(k)
-    return leaf
+    req(2<=len(lines)<=12 and len(lines[0])==256 and all(ln.endswith(b'\n') for ln in lines),'blank-journal-framing')
+    t,h,*rows=[parse_line(line) for line in lines]
+    req(set(t)=={'type','v','title','updatedAt','pad'} and t['type']=='title' and type(t['v']) is int and t['v']==1 and t['title']=='' and iso(t['updatedAt']) and isinstance(t['pad'],str) and re.fullmatch(' *',t['pad']),'blank-title-not-empty')
+    req(set(h)=={'type','version','id','timestamp','cwd'} and h['type']=='session' and type(h['version']) is int and h['version']==3 and h['id']==i and h['cwd']==str(wd) and iso(h['timestamp']),'blank-wrong-header')
+    return metadata(rows)
+def safe_journal(p):
+    st=p.lstat();req(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and st.st_size<=1_000_000 and p==p.resolve(),'invalid-stock-journal')
+    return p.read_bytes()
+def suffix(before,after):
+    req(len(before)<=len(after)<=1_000_000 and after.startswith(before) and before.endswith(b'\n') and after.endswith(b'\n'),'journal-prefix-changed')
+    return [parse_line(line) for line in after[len(before):].splitlines()]
+def exact_exit(before,after,leaf):
+    rows=suffix(before,after);record_kinds('teardown',rows)
+    if not rows:return leaf
+    req(len(rows)==1,'unexpected-exit-tail')
+    r=rows[0];req(isinstance(r,dict) and set(r)=={'type','customType','data','id','parentId','timestamp','runtime'} and kind(r)=='session_exit' and r['parentId']==leaf and
+        r['runtime']=={'version':'19.4.11'} and iso(r['timestamp']) and isinstance(r['id'],str) and re.fullmatch('[a-f0-9]{8,32}',r['id']),'unexpected-exit-metadata')
+    req(r['id'] not in {parse_line(line).get('id') for line in before.splitlines()},'reused-exit-entry')
+    d=r['data'];req(isinstance(d,dict) and set(d)=={'reason','kind','recordedAt'} and d['kind']=='normal' and d['reason'] in ('dispose','manual') and iso(d['recordedAt']),'unexpected-exit-data')
+    return r['id']
+def header_ok(raw,sid,wd,p):
+    h=parse_line(raw.splitlines()[1]);return set(h)=={'type','version','id','timestamp','cwd'} and h['type']=='session' and h['version']==3 and h['id']==sid and h['cwd']==str(wd) and iso(h['timestamp']) and p.name==h['timestamp'].replace(':','-').replace('.','-')+'_'+sid+'.jsonl'
 def blank_lane(root,env,wd,home):
     private=Path(tempfile.mkdtemp(dir=root,prefix='blank-'))
     req(not list(private.iterdir()),'blank-precondition-directory')
@@ -291,7 +331,12 @@ def blank_lane(root,env,wd,home):
             raw=p.read_bytes()
             if not raw.endswith(b'\n'):time.sleep(.075);continue
             leaf=blank_rows(raw,i,wd)
-            if leaf!=w.rpc('get_tree')['leafId']:last=None;time.sleep(.075);continue
+            tree=w.rpc('get_tree');nodes=tree['tree'];from_rpc=[]
+            while nodes:
+                req(len(nodes)==1 and len(from_rpc)<3 and set(nodes[0])=={'entry','children'},'blank-tree-not-linear')
+                from_rpc.append(nodes[0]['entry']);nodes=nodes[0]['children'];req(isinstance(nodes,list),'blank-tree-not-linear')
+            if tree['leafId']!=leaf or from_rpc!=[parse_line(line) for line in raw.splitlines()[2:]]:last=None;time.sleep(.075);continue
+            req(header_ok(raw,i,wd,p),'blank-file-not-header-time')
             now=(st.st_dev,st.st_ino,hashlib.sha256(raw).digest(),leaf)
             if last==now:break
             last=now;time.sleep(.075)
@@ -300,63 +345,123 @@ def blank_lane(root,env,wd,home):
         lease(env,wd,i,True);lock=lock_witness(w.p,i,home)
         req(process_id(w.p)==w.pin and lock_witness(w.p,i,home)==lock and state(w)[1:]==(i,p),'blank-lease-binding-changed')
         mark('same-live-blank-child-stock-ofd-and-cli-lease')
-    lease(env,wd,i,False)
+    req(w.clean_exit,"blank-abnormal-exit");lease(env,wd,i,False)
     req(hashlib.sha256(p.read_bytes()).digest()==now[2],'blank-journal-changed-on-exit')
     mark('empty-journal-preserved-and-lease-released-after-exit')
+def lane_env(root,srv):
+    home=root/'home'; wd=root/'project';tmp=root/'tmp'
+    for path in [home,wd,tmp]:path.mkdir(mode=0o700)
+    agent=home/'.omp/agent';agent.mkdir(parents=True,mode=0o700)
+    env={'HOME':str(home),'TMPDIR':str(tmp),'PATH':'/usr/local/bin:/usr/bin:/bin','TERM':'dumb','LANG':'C.UTF-8','DO_NOT_TRACK':'1','BUN_CONFIG_NO_INSTALL':'1','GIT_CEILING_DIRECTORIES':str(root)}
+    (agent/'config.yml').write_text('autoResume: true\n')
+    (agent/'models.yml').write_text(json.dumps({'providers':{'pocket-fixture':{'baseUrl':'http://127.0.0.1:%d/v1'%srv.server_port,'auth':'none','api':'openai-completions','models':[{'id':'fixed','name':'Fixed fixture','reasoning':False,'input':['text'],'cost':{'input':0,'output':0,'cacheRead':0,'cacheWrite':0},'contextWindow':32768,'maxTokens':64}]}}}))
+    # RPC uses pipes (no terminal id), so stock continueRecent falls back
+    # to the most-recent nonempty cwd session. Keep it that way for parity.
+    # The control must prove itself on this selector, not on a supplied --resume id.
+    cfg=sp.run([BIN,'config','get','autoResume','--json'],env=env,cwd=wd,stdin=sp.DEVNULL,capture_output=True,timeout=12)
+    trace['auto_resume_effective']=cfg.returncode==0 and json.loads(cfg.stdout).get('value') is True
+    req(trace['auto_resume_effective'],'fixture-auto-resume-not-effective')
+    return env,wd,home
+
+def seed_worker(env,wd,home):
+    with Worker(env,wd) as seed:
+        s,_,p=state(seed); req(s['messageCount']==0 and p.is_relative_to(home),'unexpected-lure-location')
+        sid,old,leaf=journal(seed,p.parent,wd,PROMPTS[0]);before=safe_journal(old)
+    req(seed.clean_exit,'seed-abnormal-exit');lease(env,wd,sid,False)
+    after=safe_journal(old);exit_leaf=exact_exit(before,after,leaf)
+    mark('seed-completed-and-closed-with-exact-branch')
+    return sid,old,leaf,exit_leaf,after
+
+def control(root,env,wd,home):
+    sid,old,oldleaf,startleaf,oldbytes=seed_worker(env,wd,home)
+    oldheader=parse_line(oldbytes.splitlines()[1]);baseline_ids={parse_line(k).get('id') for k in oldbytes.splitlines()[1:]}
+    entries=lambda:[('user',PROMPTS[0]),('assistant',ANSWER)]
+    # Isolated HOME, one journal in the default workspace bucket, and no
+    # same-terminal breadcrumb because both children's stdin is a pipe.
+    trace['default_candidate_count']=bounded(len(list(old.parent.glob('*.jsonl'))))
+    trace['candidate_is_persisted_seed']=list(old.parent.glob('*.jsonl'))==[old]
+    trace['terminal_breadcrumb_available']=bool(list((home/'.omp/agent/terminal-sessions').glob('*')))
+    with Worker(env,wd) as plain:
+        _,rid,path=state(plain);tree=plain.rpc('get_tree');leaf=tree['leafId'];msgs=plain.rpc('get_messages')['messages']
+        trace.update({'same_id':rid==sid,'same_path':path==old,'same_leaf':leaf==oldleaf,'same_header':False,'exact_transcript':False,'seed_leaf_ancestor':False,'exact_metadata_suffix':False})
+        trace['exact_transcript']=authored(msgs)==entries()
+        if rid==sid and path==old and old.is_file():
+            # No prior promise that startup has completed disk mirroring; poll only
+            # this known, previously validated local file. Unknown rows always fail.
+            for _ in range(30):
+                after=safe_journal(old);rows=suffix(oldbytes,after);header=parse_line(after.splitlines()[1])
+                trace['same_header']=header==oldheader and header.get('id')==sid and header.get('cwd')==str(wd)
+                curr=metadata(rows,startleaf,phase='resume',seen=baseline_ids)
+                trace['exact_metadata_suffix']=curr==leaf
+                if trace['exact_metadata_suffix']:break
+                time.sleep(.075)
+            chain={};nodes=list(tree['tree'])
+            while nodes:
+                req(len(chain)<256,'resume-tree-limit');node=nodes.pop();e=node['entry']
+                req(isinstance(e.get('id'),str) and e['id'] not in chain,'resume-tree-duplicate');chain[e['id']]=e;nodes.extend(node['children'])
+            cursor=leaf;visited=set()
+            while cursor is not None:
+                req(cursor in chain and cursor not in visited,'resume-tree-ancestry');visited.add(cursor);cursor=chain[cursor]['parentId']
+            trace['seed_leaf_ancestor']=oldleaf in visited
+            # Physical suffix and active tree suffix must match, not merely end at the same id.
+            req(all(chain.get(r['id'])==r for r in rows),'resume-physical-tree-mismatch')
+        req(all(trace[x] for x in ('same_id','same_path','same_header','exact_transcript','seed_leaf_ancestor','exact_metadata_suffix')),'auto-resume-positive-control-failed')
+    req(plain.clean_exit,'control-abnormal-exit')
+    mark('ordinary-autoResume-positive-control-on-real-lure')
+
+def owned(root,env,wd,home):
+    # Independent host lifecycle; keep a real answered negative lure in the
+    # very same cwd when testing the fresh worker's private session-dir.
+    sid,old,oldleaf,_,_=seed_worker(env,wd,home);oldhash=digest(old)
+    with admit(root,env,wd) as accepted:
+        req(accepted is not None,'cannot-reserve-adapter-slot')
+        private,w=accepted
+        s,new,alloc=state(w)
+        req(new!=sid and alloc.parent==private and s['messageCount']==0 and not s['isStreaming'] and w.rpc('get_messages')['messages']==[],'not-a-blank-fresh-worker')
+        mark('retained-child-fresh-unlike-control')
+        rid,ref,leaf=journal(w,private,wd,PROMPTS[1]); req(rid==new,'moved-on-prompt')
+        lock=lock_witness(w.p,new,home);lease(env,wd,new,True)
+        mark('same-live-child-persisted-id-file-branch-and-observable-stock-OFD-sidecar')
+        before=digest(ref);before_bytes=safe_journal(ref)
+        # Do not print PIDs, IDs, inodes, messages, prompt_result.error.message, filesystem contents or raw provider data.
+        # Separate process uses the same reviewed nonblocking test admission function.
+        # It MUST exit at contention BEFORE any OMP construction or RPC.
+        other=sp.run([sys.executable,'-I','-B',__file__,'second-admission',str(root)],capture_output=True,env=env,cwd=wd,timeout=5)
+        req(other.returncode==73 and other.stdout==b'BUSY_BEFORE_WORKER\n','second-request-was-not-rejected')
+        s,check_id,check_ref=state(w)
+        req((check_id,check_ref)==(new,ref) and w.rpc('get_tree')['leafId']==leaf and lock_witness(w.p,new,home)==lock,'first-worker-binding-changed')
+        req(digest(ref)==before and list(private.glob('*.jsonl'))==[ref] and digest(old)==oldhash and Provider.sent==list(PROMPTS) and not Provider.rejected and (root/'attempt-count').read_text()=='new-worker-attempt\n','unexpected-write-after-reject')
+        mark('test-adapter-second-process-rejected-before-stock-spawn-no-new-turn-or-sibling')
+    lease(env,wd,new,False)
+    req(w.clean_exit and digest(old)==oldhash,'abnormal-exit-or-existing-transcript-changed')
+    exact_exit(before_bytes,safe_journal(ref),leaf)
+    mark('stock-lease-released-after-original-child-exit-and-transcript-preserved')
+
+def run_lane(name,fn,srv,seconds):
+    trace.clear();Provider.active=None;Provider.sent=[];Provider.rejected=0
+    signal.alarm(seconds)
+    try:
+        with tempfile.TemporaryDirectory(prefix='private-',dir=ROOT) as d:
+            root=Path(d);env,wd,home=lane_env(root,srv);fn(root,env,wd,home)
+    except Exception as e:
+        code=str(e) if isinstance(e,(Gate,TimeoutError)) and re.fullmatch('[a-z0-9-]+',str(e)) else 'fixture-'+type(e).__name__
+        print(json.dumps({'lane':name,'status':'BLOCKED','at':code,'redacted':trace}),flush=True);return False
+    finally:signal.alarm(0);Provider.active=None
+    print(json.dumps({'lane':name,'status':'PASS','redacted':trace}),flush=True);return True
+
 def main():
     req(os.geteuid()!=0 and ROOT.is_dir() and str(BIN)=='/gate/omp' and digest(BIN)==KNOWN,'not-verified-nonroot-fixture')
     req({name for _,name in socket.if_nameindex()}=={'lo'},'not-offline')
     req(Path('/proc/self/status').read_text().split('NoNewPrivs:')[1].split()[0]=='1','privilege-guard')
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix='private-',dir=ROOT) as d, http.server.HTTPServer(('127.0.0.1',0),Provider) as srv:
+    with http.server.HTTPServer(('127.0.0.1',0),Provider) as srv:
         threading.Thread(target=srv.serve_forever,daemon=True).start()
-        root=Path(d); home=root/'home'; wd=root/'project';tmp=root/'tmp'
-        for path in [home,wd,tmp]:path.mkdir(mode=0o700)
-        agent=home/'.omp/agent';agent.mkdir(parents=True,mode=0o700)
-        env={'HOME':str(home),'TMPDIR':str(tmp),'PATH':'/usr/local/bin:/usr/bin:/bin','TERM':'dumb','LANG':'C.UTF-8','DO_NOT_TRACK':'1','BUN_CONFIG_NO_INSTALL':'1','GIT_CEILING_DIRECTORIES':str(root)}
-        (agent/'config.yml').write_text('autoResume: true\n')
-        (agent/'models.yml').write_text(json.dumps({'providers':{'pocket-fixture':{'baseUrl':'http://127.0.0.1:%d/v1'%srv.server_port,'auth':'none','api':'openai-completions','models':[{'id':'fixed','name':'Fixed fixture','reasoning':False,'input':['text'],'cost':{'input':0,'output':0,'cacheRead':0,'cacheWrite':0},'contextWindow':32768,'maxTokens':64}]}}}))
-        blank_failure=None
-        try:blank_lane(root,env,wd,home)
-        except TimeoutError:raise
-        except Exception as e:
-            blank_failure=str(e) if isinstance(e,Gate) else type(e).__name__;trace['blank_blocked']=blank_failure
-            print(json.dumps({'blank_lane':'BLOCKED','at':blank_failure}),flush=True)
-        with Worker(env,wd) as seed:
-            s,_,p=state(seed); req(s['messageCount']==0 and p.is_relative_to(home),'unexpected-lure-location')
-            sid,old,oldleaf=journal(seed,p.parent,wd,PROMPTS[0])
-        lease(env,wd,sid,False)
-        # Control: a plain launch in this same workspace really DOES resume the lure.
-        with Worker(env,wd) as plain:
-            _,pid,path=state(plain)
-            req(pid==sid and path==old and plain.rpc('get_tree')['leafId']==oldleaf,'auto-resume-positive-control-failed')
-            req(authored(plain.rpc('get_messages')['messages'])==[('user',PROMPTS[0]),('assistant',ANSWER)],'default-control-transcript')
-        mark('ordinary-autoResume-positive-control-on-real-lure')
-        oldhash=digest(old)
-        with admit(root,env,wd) as accepted:
-            req(accepted is not None,'cannot-reserve-adapter-slot')
-            private,w=accepted
-            s,new,alloc=state(w)
-            req(new!=sid and alloc.parent==private and s['messageCount']==0 and not s['isStreaming'] and w.rpc('get_messages')['messages']==[],'not-a-blank-fresh-worker')
-            mark('retained-child-fresh-unlike-control')
-            rid,ref,leaf=journal(w,private,wd,PROMPTS[1]); req(rid==new,'moved-on-prompt')
-            lock=lock_witness(w.p,new,home);lease(env,wd,new,True)
-            mark('same-live-child-persisted-id-file-branch-and-observable-stock-OFD-sidecar')
-            before=digest(ref)
-            # Do not print PIDs, IDs, inodes, messages, prompt_result.error.message, filesystem contents or raw provider data.
-            # Separate process uses the same reviewed nonblocking test admission function.
-            # It MUST exit at contention BEFORE any OMP construction or RPC.
-            other=sp.run([sys.executable,'-I','-B',__file__,'second-admission',str(root)],capture_output=True,env=env,cwd=wd,timeout=5)
-            req(other.returncode==73 and other.stdout==b'BUSY_BEFORE_WORKER\n','second-request-was-not-rejected')
-            s,check_id,check_ref=state(w)
-            req((check_id,check_ref)==(new,ref) and w.rpc('get_tree')['leafId']==leaf and lock_witness(w.p,new,home)==lock,'first-worker-binding-changed')
-            req(digest(ref)==before and list(private.glob('*.jsonl'))==[ref] and digest(old)==oldhash and Provider.sent==list(PROMPTS) and not Provider.rejected and (root/'attempt-count').read_text()=='new-worker-attempt\n','unexpected-write-after-reject')
-            mark('test-adapter-second-process-rejected-before-stock-spawn-no-new-turn-or-sibling')
-        lease(env,wd,new,False)
-        req(ref.is_file() and digest(ref)==before and digest(old)==oldhash,'journal-changed-on-exit')
-        mark('stock-lease-released-after-original-child-exit-and-transcript-preserved')
-        srv.shutdown()
-        req(blank_failure is None,'blank-receipt-gate-not-passed')
+        gates={}
+        for name,fn,seconds in [('blank',blank_lane,65),('control',control,100),('owned',owned,125)]:
+            gates[name]=run_lane(name,fn,srv,seconds)
+        srv.shutdown();trace.clear();trace['separate_lanes']=gates
+        req(all(gates.values()),'one-or-more-stock-gates-not-passed')
+
 if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='second-admission':
         root=Path(sys.argv[2])
