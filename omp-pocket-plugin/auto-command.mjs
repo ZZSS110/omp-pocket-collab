@@ -7,14 +7,16 @@ const errors = Object.freeze({
   native_consent_busy: "有另一项本机授权在进行，请重试。",
   native_consent_invalid: "选项无效，权限未变。",
 });
-const safeDevice = value =>
+export const safeDevice = value =>
   value && typeof value.deviceId === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(value.deviceId) &&
   typeof value.name === "string" &&
   /^[\p{L}\p{N} ._-]{1,48}$/u.test(value.name) &&
   typeof value.fingerprint === "string" &&
   /^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/u.test(value.fingerprint);
-const label = d => d.name + " · " + d.fingerprint + " · " + d.deviceId;
+export const label = d => d.name + " · " + d.fingerprint + " · " + d.deviceId;
+
+export const pocketGrantDescription = phone => label(phone)+"\n这台手机能读取自动共享会话当前分支从最近一次 /clear 之后的用户和助手正文，包括加入前的消息，并发送普通消息。不开放其他分支或归档，不是同账号的所有手机。可用 /pocket auto off 撤销。";
 
 export function createPocketAutoCommand({readConsent,enableAuto,disableAuto,afterEnable=async()=>{},launchHint=()=>null,readyHost=async()=>true,hostStatus=async()=>null}) {
   let running = false;
@@ -85,7 +87,7 @@ export function createPocketAutoCommand({readConsent,enableAuto,disableAuto,afte
       const selected = await ui.select("选择可直接加入并发言的手机", options);
       const phone = devices[options.indexOf(selected)];
       if (!phone) return;
-      if (await ui.confirm("给这台手机持续访问权？",label(phone)+"\n这台手机能读取自动共享会话当前分支从最近一次 /clear 之后的用户和助手正文，包括加入前的消息，并发送普通消息。不开放其他分支或归档，不是同账号的所有手机。可用 /pocket auto off 撤销。") !== true) return;
+      if (await ui.confirm("给这台手机持续访问权？",pocketGrantDescription(phone)) !== true) return;
       await enableAuto({deviceId:phone.deviceId,access:"control",activeContext:true}, state);
       try {
         await afterEnable(state, ctx);

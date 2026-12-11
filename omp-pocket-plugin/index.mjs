@@ -5,7 +5,8 @@ import { createPocketSetupHandler } from "./setup-command.mjs";
 import { getHost } from "./host-supervisor.mjs";
 import { createPocketAutoCommand } from "./auto-command.mjs";
 import { pocketRuntimeIdentityError } from "./runtime-policy.mjs";
-import { installPocketShortcut } from "./auto-shortcut.mjs";
+import { createPocketSetupWizard } from "./setup-wizard.mjs";
+import { installPocketShortcut, inspectPocketShortcut } from "./auto-shortcut.mjs";
 import { createHistoryCommand } from "./history-command.mjs";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -25,6 +26,7 @@ import {
 } from "../daemon/src/native-collab-consent.mjs";
 
 const suggestions = [
+  { value:"setup",label:"setup",description:"首次连接：登录中继、核对手机、选择是否创建快捷方式" },
   { value: "login", label: "login", description: "Connect OMP Pocket to your HTTPS relay" },
   { value:"logout",label:"logout",description:"Sign out this host locally; keep running OMP sessions" },
   { value: "status", label: "status", description: "Inspect the local host without starting it" },
@@ -51,10 +53,13 @@ export function createPocketExtension({
   enableAuto = enableNativeTrustedPhone,
   disableAuto = disableNativeTrustedPhone,
   setHistory = setNativeHistoryAccess,
+  inspectShortcut = inspectPocketShortcut,
+  installShortcut = installPocketShortcut,
 } = {}) {
   return function pocketExtension(omp) {
     installContextSource(omp);
     const setup = createPocketSetupHandler({ getHost: host });
+    const wizard = createPocketSetupWizard({login:setup,readConsent,enableAuto,inspectShortcut,installShortcut,launchHint});
     const logout = createPocketLogoutCommand({getHost:host});
     const hostStatus = async (ctx) => {
       try {
@@ -85,6 +90,7 @@ export function createPocketExtension({
         suggestions.filter(({ value }) => value.startsWith(prefix.trim())),
       async handler(args, ctx) {
         const input = typeof args === "string" ? args.trim() : "";
+        if (/^setup(?:\s|$)/u.test(input)) return wizard(input,ctx);
         if (/^logout(?:\s|$)/u.test(input)) return logout(input,ctx);
         if (/^history(?:\s|$)/u.test(input)) return history(input, ctx);
         if (input === "auto shortcut") {

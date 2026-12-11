@@ -96,6 +96,18 @@ function inspect(target, bytes) {
   } finally { fs.closeSync(fd); }
 }
 
+/** Non-mutating probe. Never use unverified PATH binaries or read a foreign file. */
+export async function inspectPocketShortcut() {
+  const {omp} = await installed(), home = homedir();
+  need(home !== path.parse(home).root);
+  directory(home, true);
+  const local = path.join(home, ".local"), bin = path.join(local,"bin");
+  for (const dir of [local,bin]) {
+    try { directory(dir,true); } catch(e) { if(e.code==="ENOENT")return {status:"absent"}; throw e; }
+  }
+  return {status:inspect(path.join(bin,"omp-pocket"),shortcutBytes(omp))};
+}
+
 /** Call only following an explicit local TUI action. No caller-supplied paths. */
 export async function installPocketShortcut() {
   const {omp} = await installed();

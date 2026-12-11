@@ -4,7 +4,7 @@
 // getHost must pin a verified, owner-local daemon AND its exact HTTPS origin
 // through dispatch. An authenticated account alone is NOT a native room grant.
 
-const HELP = "用 /pocket login https://你的中继地址 登录；用 /pocket status 查看状态，/pocket logout 退出本机。请勿把账号、密码或验证码写进命令。";
+const HELP = "首次连接可输入 /pocket setup；单独登录用 /pocket login https://你的中继地址 登录；用 /pocket status 查看状态，/pocket logout 退出本机。请勿把账号、密码或验证码写进命令。";
 const TITLE = "OMP Pocket：";
 const errors = Object.freeze({
   origin_required: "还没有配置中继地址。",
@@ -63,7 +63,7 @@ function bodySize(x, limit) {
 export function createPocketSetupHandler({getHost}) {
   if (typeof getHost !== "function") throw new TypeError("getHost required");
   let busy = false;
-  return async function pocketSetup(args, ctx) {
+  return async function pocketSetup(args, ctx, forWizard = false) {
     const ui = ctx?.ui;
     if (!ui || typeof ui.notify !== "function") return;
     const notify = (message, kind="info") => ui.notify(TITLE + message, kind);
@@ -92,9 +92,26 @@ export function createPocketSetupHandler({getHost}) {
         origin = normalizePocketOrigin(value);
         host = await hostFor();
       }
-      let state = checkedStatus(await host.status(), origin);
+      let raw = await host.status();
+      let state = checkedStatus(raw, origin);
       const expected = state.origin;
-      if (operation === "status" || state.paired) { notify(stateText(state)); return; }
+      // This ticket stays in the local command closure; no identity, keys or status
+      // payload are returned to OMP or the phone. Pin each later step to this same
+      // supervisor (process+origin), and to the named login just displayed.
+      const complete = () => {
+        if (!forWizard) { notify(stateText(state)); return; }
+        if (!state.paired || !state.account || state.localSignout) {
+          notify(stateText(state)+" 引导只适用于同一中继的已登录账号；不会替换现有配对。","warning"); return;
+        }
+        const account = raw.account;
+        return Object.freeze({origin:expected, check:async()=>{
+          const row=await host.status(), s=checkedStatus(row,expected);
+          if (!s.paired || !s.account || s.localSignout || row.account!==account) throw fail("invalid_status");
+          if (!s.nativeReady || row.autoSessionSharingSupported!==true) return "not-capable";
+          return s.online ? "ready" : "connecting";
+        }});
+      };
+      if (operation === "status" || state.paired || (forWizard && state.localSignout)) return complete();
       const accountText = await ui.input("OMP Pocket：登录 " + expected + " 的账号", "邮箱或账号");
       if (accountText === undefined || accountText === null || accountText === "") { notify("已取消，没有发送登录凭证。"); return; }
       const account = typeof accountText === "string" ? accountText.trim() : "";
@@ -106,14 +123,14 @@ export function createPocketSetupHandler({getHost}) {
       if (!bodySize(password, 8192)) { notify("密码长度不受支持，没有发送。", "warning"); return; }
       // Recheck what was displayed before invoking the owned local endpoint.
       // The supervisor must additionally verify its pin in login() itself.
-      state = checkedStatus(await host.status(), expected);
-      if (state.paired) { notify(stateText(state)); return; }
+      raw = await host.status(); state = checkedStatus(raw, expected);
+      if (state.paired || (forWizard && state.localSignout)) return complete();
       dispatched = true;
-      state = checkedStatus(await host.login({account,password}), expected);
+      raw = await host.login({account,password}); state = checkedStatus(raw, expected);
       if (!state.paired || !state.account) {
         notify("没有收到账号已登录的凭据确认。先用 /pocket status 检查；不会自动重试。", "warning"); return;
       }
-      notify(stateText(state));
+      return complete();
     } catch(e) {
       const code = codeOf(e);
       const msg = dispatched ?
