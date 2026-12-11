@@ -7,7 +7,9 @@ import {homedir} from "node:os";
 import {randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {pathToFileURL} from "node:url";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {pocketStockBanner,pocketRuntimeIdentityError,pocketRegistryOwns,pocketDirectoryContract,pocketEffectiveConfig,pocketCheckListedToggle} from "./runtime-policy.mjs";
+const ownRoot=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 const exec=promisify(execFile), uid=()=>process.getuid?.();
 const deny=code=>{const e=new Error(code);e.code=code;throw e;};
@@ -110,8 +112,8 @@ function constrain(raw,a,scope){
 }
 // Official v19.4.9 has no single-key --scope project read. Ask its registry
 // for that *one layer*; extraction never logs/retains other settings or stdout.
-function projectFields(text){
-  const src=parse(text),result={};
+function projectFieldsFrom(src){
+  const result={};
   for(const k of KEYS)if(Object.hasOwn(src,k)){
     const v=src[k];need(plain(v)&&Object.hasOwn(v,"value")&&typeof v.value==="string","auto_launch_inspection");result[k]=v.value;
   }return result;
@@ -133,16 +135,31 @@ function ambientOverlays(env,cwd,home){
 export async function preparePocketAutoLaunch({readConsent,executable=process.execPath,cwd=process.cwd(),ownerDir=path.join(homedir(),".omp-mobile","native-collab"),
   args=[],env=process.env,home=homedir(),run=runCli}={}) {
   need(typeof readConsent==="function"&&typeof run==="function"&&safePath(executable)&&safePath(cwd),"auto_launch_inspection");
-  const safeArgs=validArgs(args),a=authority(readConsent()),clean=envForOmp(env),probes={...clean};delete probes.PI_CONFIG_FILES;
+  const safeArgs=validArgs(args),clean=envForOmp(env),probes={...clean};delete probes.PI_CONFIG_FILES;
   // A custom session root could serve a different cwd under --continue. Refuse
   // that combination; use ordinary OMP or start a fresh opted-in TUI instead.
   if(safeArgs.includes("--continue") && env.PI_CODING_AGENT_SESSION_DIR)deny("auto_launch_arguments");
   const version=await run(executable,["--version"],{cwd,env:probes});
   // The registry, config provenance and startup order are verified on this release.
   // No best-effort fallback to an unverified OMP core.
-  need(typeof version==="string" && version.trim()==="omp/19.4.9","auto_launch_unsupported");
-  let scope=constrain(projectFields(await run(executable,["config","list","--scope","project","--json"],{cwd,env:probes})),a,a.access);
-  const overlays=ambientOverlays(clean,cwd,home);
+  need(pocketStockBanner(version),"auto_launch_unsupported");
+  const a=authority(readConsent()),overlays=ambientOverlays(clean,cwd,home);
+  const argsFor=(...items)=>run(executable,items,{cwd,env:probes});
+  need(pocketRegistryOwns(parse(await argsFor("plugin","list","--json")),ownRoot),"auto_launch_plugin_not_enabled");
+  const inspect=async(code,...items)=>{try{return parse(await argsFor(...items));}catch{deny(code);}};
+  const dir=await inspect("auto_launch_registry_contract","collab","list","--json");
+  need(pocketDirectoryContract(dir),"auto_launch_registry_contract");
+  const effective=async(files)=>pocketEffectiveConfig(await inspect("auto_launch_config_contract","config","list","--json",...files.flatMap(f=>["--config",f])));
+  // Read the CLI's actual schema: older stock has disabledExtensions only; newer stock also exposes enabledExtensions.
+  // Never assume an absent (or present) field from the digits in --version.
+  await effective(overlays);
+  // Config get(default=off) cannot distinguish the default from an explicit owner off.
+  let scope=a.access;
+  for(const layer of ["global","project"]){
+    const cfg=await inspect("auto_launch_config_contract","config","list","--scope",layer,"--json");
+    if(Object.hasOwn(cfg,"disabledExtensions"))pocketCheckListedToggle(cfg.disabledExtensions);
+    scope=constrain(projectFieldsFrom(cfg),a,scope);
+  }
   if(overlays.length){
     // The scope-aware CLI omits --config layers. Place a known base FIRST, then
     // reapply the real ambient overlays in their documented order. Probe ONLY
@@ -156,6 +173,8 @@ export async function preparePocketAutoLaunch({readConsent,executable=process.ex
     scope=constrain(result,a,scope);
   }
   const overlay=privateOverlay(ownerDir,a,scope);
+  const final=await effective([...overlays,overlay]);
+  need(final.scope===scope&&final.relay===a.origin&&final.web==="","auto_launch_overlay_contract");
   // Caller's args cannot smuggle --config, arbitrary paths, prompts, subcommands,
   // takeovers, gateway selection, role/port or peer IDs. Pin our layer LAST.
   const argv=Object.freeze([...safeArgs,"--config",overlay]);
@@ -166,13 +185,19 @@ export async function preparePocketAutoLaunch({readConsent,executable=process.ex
 
 const NOTES={
  auto_launch_not_enrolled:"请先在 OMP 中用 /pocket auto on 明确选择并授权一部已经配对的手机。",
- auto_launch_project_off:"当前项目或已有配置覆盖层明确关闭了 Collab；没有启动或修改会话。",
- auto_launch_foreign_origin:"项目或已有配置覆盖层指定了其他 Collab 中继；为避免发往外部，未启动。原有 omp 命令不变。",
+ auto_launch_project_off:"用户、项目或已有配置覆盖层明确关闭了 Collab；没有启动或修改会话。",
+ auto_launch_foreign_origin:"用户、项目或已有配置覆盖层指定了其他 Collab 中继；为避免发往外部，未启动。原有 omp 命令不变。",
  auto_launch_resume_scope:"上游 --resume 选择器可以切到其他项目，无法预先确认其分享设置。请进入原项目后用 --continue，或按原方式打开私有会话。",
  auto_launch_arguments:"只接受空参数，或在 -- 后提供不带值的 --continue、--model MODEL。不能传路径、提示或额外配置。",
  auto_launch_storage:"本机覆盖层位置、权限或内容不安全；未启动 OMP。",
  auto_launch_inspection:"无法完整核实本机配置；未启动 OMP，也未改写设置。",
- auto_launch_unsupported:"此启动器已验证独立版 OMP 19.4.9（Linux），未启用未验证的运行时。",
+ auto_launch_unsupported:pocketRuntimeIdentityError,
+ auto_launch_registry_contract:"当前 OMP 未提供可验证的原生协作列表协议（collab list --json）。未启动协作，可用普通 omp 继续工作。",
+ auto_launch_config_contract:"当前 OMP 未提供可验证的配置作用域或协作设置。未启动协作，可用普通 omp 继续工作。",
+ auto_launch_extension_contract:"无法验证当前 OMP 的扩展启停配置。未启动协作，可用普通 omp 继续工作。",
+ auto_launch_overlay_contract:"当前 OMP 未按预期应用仅限本机的协作配置。未启动协作，可用普通 omp 继续工作。",
+ auto_launch_extension_disabled:"配置中存在 OMP Pocket 扩展禁用项，启动器不会替你跨过。可以用普通 omp 继续本地会话。",
+ auto_launch_plugin_not_enabled:"OMP Pocket 未注册、被停用，或启动器不是当前安装的插件。未启动协作；可用普通 omp 继续本地会话。",
  auto_launch_changed:"检查期间手机授权发生变化；未启动。",
  auto_launch_tty:"请在主机的交互式终端运行；手机没有远程进程启动入口。",
 };

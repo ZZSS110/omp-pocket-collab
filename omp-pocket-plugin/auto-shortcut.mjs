@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { pocketStockBanner, pocketRuntimeIdentityError, pocketRegistryOwns } from "./runtime-policy.mjs";
 const run = promisify(execFile);
 const self = fileURLToPath(import.meta.url);
 const parent = path.dirname;
@@ -67,12 +68,10 @@ async function installed() {
   delete env.BUN_BE_BUN;
   const options = {env, shell:false, encoding:"utf8", timeout:6000, maxBuffer:1024*1024};
   const version = await run(omp, ["--version"], options);
-  need(version.stdout.trim() === "omp/19.4.9", "shortcut_unavailable");
+  need(pocketStockBanner(version.stdout), "shortcut_unsupported");
   const listed = await run(omp, ["plugin", "list", "--json"], options);
   const data = JSON.parse(listed.stdout);
-  const records = Array.isArray(data?.npm) ?
-    data.npm.filter(x => x?.name === "omp-pocket" && x.enabled === true) : [];
-  need(records.length === 1 && records[0].path === root, "shortcut_unavailable");
+  need(pocketRegistryOwns(data, root), "shortcut_unavailable");
   return {omp, launcher};
 }
 
@@ -131,8 +130,8 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     // checks. No shell, second session, remote input or additional commands.
     process.execve(omp, [omp, "--no-install", launcher, ...args], {...process.env, BUN_BE_BUN:"1"});
     fail("shortcut_unavailable");
-  } catch {
-    console.error("OMP Pocket：当前启动器不可用。请在 OMP 里运行 /pocket auto launch 查看本机启动命令。");
+  } catch (err) {
+    console.error("OMP Pocket："+(err?.code==="shortcut_unsupported"?pocketRuntimeIdentityError:"当前启动器不可用。可用普通 omp 启动本地会话，并检查插件状态。"));
     process.exitCode = 1;
   }
 }

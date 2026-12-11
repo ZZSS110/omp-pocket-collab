@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "baseCommit": "c30a2daf7a2b0163042e2348c5a902970c2ebafe",
-  "version": "0.6.0-beta.9",
+  "baseCommit": "33529fcdf0a70ace56c15df3ebadadf742184493",
+  "version": "0.6.0-beta.10",
   "sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "NOTICE": "af49b3c57bccc20d29541913a903987bff32a24fe0d4e52fbec0ab7b26282250",
-    "README.md": "aea2138c4f2721410caaa9c706a10827443fcc3d1b5bef076913370615f6a243",
+    "README.md": "d7dd968b34e63a1a9b75b2a3e049c6fac44409b94c612ca33e74a38315619f6b",
     "daemon/package.json": "cc9157892256ca4c1e800bdb6ce52c4360b10b0722ac3a7563a8319d7aa05d98",
     "daemon/src/active-context.mjs": "7165114d3a7bff50d7a282bdf9eb008134feabbf2612faa88b2f151489349576",
     "daemon/src/admission.mjs": "f7c9150d7aa4d5866151aad3a7e5502437eaff703253aeb0c6ee1ae059fc8590",
@@ -62,13 +62,14 @@
     "daemon/vendor/omp-form/rpc-validation.ts": "09a8fcb7d86d3136729a2646a8385487816663483e12dd28007766797a79027f",
     "daemon/vendor/qrcode-generator.mjs": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
     "omp-pocket-plugin/auto-command.mjs": "796af65b464f16d0a053651b81efc0f52626e598c72a7582190483357d0a73b5",
-    "omp-pocket-plugin/auto-launch.mjs": "3b3440caaef547abc1aa74b59af41f15f68b4ad758c463e1878abfe074b7c271",
-    "omp-pocket-plugin/auto-shortcut.mjs": "409b55491a90b3587b6d71023a99d31e2396868e4cd444e7e6be422e7f208dcb",
+    "omp-pocket-plugin/auto-launch.mjs": "616050b775d241e60c10d8d767f39955f14a52b4cdd81ef2fb6121749e04f519",
+    "omp-pocket-plugin/auto-shortcut.mjs": "4d7396b0118653d909b5e8da9c2e4478467271009b4e2ed0ee2b5e697ef9b40b",
     "omp-pocket-plugin/history-command.mjs": "0024d9b74a98c4487d126363e1383c207e1c0722658a2e53b6910535bb8e2967",
     "omp-pocket-plugin/host-supervisor.mjs": "f5924886eaf3d70e2779bc2c00f61320fdb2ea23824b99a5faf47885f1d82d72",
-    "omp-pocket-plugin/index.mjs": "6e384c97aa90d0fb27da227d25a61f768560f01685944fa0697094fa9666e42c",
+    "omp-pocket-plugin/index.mjs": "1c2a2b33739c936d77a732f04ad45b555366d7bf55bf1dca7547cd1f6ff800d6",
     "omp-pocket-plugin/logout-command.mjs": "4f1daf590b9f34b379b0735677661b16a147050bfab0ed4758375772b09821e3",
+    "omp-pocket-plugin/runtime-policy.mjs": "3fc79cabb1d6a631eb68d709ab6601a8c222fe6582366cd9c158edd9812680a9",
     "omp-pocket-plugin/setup-command.mjs": "d3c6e138159251c4a9bc531b6b5b3ef09b6fb574b1618bc4d9aab27cbbe3101b",
-    "package.json": "b1a9ade0d12fc9fc0bc7262d555c4c5a93f49f669b017834b5782ae88884d9f9"
+    "package.json": "552446b472abaccd1e3adb658403a4115d9160b6fff860982655cfed21cbba00"
   }
 }

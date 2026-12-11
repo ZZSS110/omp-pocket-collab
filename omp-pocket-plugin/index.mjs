@@ -4,6 +4,7 @@ import { createPocketLogoutCommand } from "./logout-command.mjs";
 import { createPocketSetupHandler } from "./setup-command.mjs";
 import { getHost } from "./host-supervisor.mjs";
 import { createPocketAutoCommand } from "./auto-command.mjs";
+import { pocketRuntimeIdentityError } from "./runtime-policy.mjs";
 import { installPocketShortcut } from "./auto-shortcut.mjs";
 import { createHistoryCommand } from "./history-command.mjs";
 import { fileURLToPath } from "node:url";
@@ -95,8 +96,8 @@ export function createPocketExtension({
             } else {
               ctx.ui.notify("OMP Pocket：已准备好 ~/.local/bin/omp-pocket。请在普通终端运行这个完整路径，不需要修改 PATH。");
             }
-          } catch {
-            ctx.ui.notify("OMP Pocket：无法安全创建快捷命令。用 /pocket auto launch 查看完整命令。", "warning");
+          } catch (err) {
+            ctx.ui.notify("OMP Pocket："+(err?.code==="shortcut_unsupported"?pocketRuntimeIdentityError:"无法安全创建快捷命令。用 /pocket auto launch 查看完整命令。"), "warning");
           }
           return;
         }
