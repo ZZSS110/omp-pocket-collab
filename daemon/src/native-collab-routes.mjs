@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in, per-host-account native Collab RPC. No HTTP routes or public listener.
 import {nativeOwnedAdapter,ownedMethods} from "./native-owned-routes.mjs";
-import { readActiveContext, sendLiveCommand, validLiveInput } from "./active-context.mjs";
-import { createNativeCollabDiscovery } from "./native-collab-discovery.mjs";
+import { probeCommandRoom, readActiveContext, sendLiveCommand, validLiveInput } from "./active-context.mjs";
+import { createNativeCollabDiscovery, localRoomIdentity } from "./native-collab-discovery.mjs";
 import { createNativeCollabJoinStreams } from "./native-collab-join-stream.mjs";
-import { createNativeSavedHistory } from "./native-saved-history.mjs";
+import { createNativeSavedHistory, historyDisplayKey } from "./native-saved-history.mjs";
 import { createEvent } from "../vendor/dsh-remote-host.mjs";
 
 const RESPONSE_GUARD = Symbol.for("omp.pocket.native.rpc.guard");
@@ -388,7 +388,7 @@ export function createNativeCollabRoutes({
             (history.layoutCurrent===undefined || history.layoutCurrent()===true);
           if(!authorized())throw fault("native_rpc_denied");
           if(archiveInFlight)throw fault("native_rpc_busy");
-          if(c.historyWitness!==w){c.historyBook=createNativeSavedHistory(history);c.historyWitness=w;}
+          if(c.historyWitness!==w){c.historyBook=createNativeSavedHistory({...history,displayScope:w.scope});c.historyWitness=w;}
           const at=archiveClock();c.archiveBudget??={tokens:4,at};
           if(!takeArchive(c.archiveBudget,4,900,at)||!takeArchive(hostArchiveBudget,8,400,at))throw fault("native_rpc_busy");
           archiveInFlight=c;
@@ -406,6 +406,7 @@ export function createNativeCollabRoutes({
         try {
           const result = await observeLocalDirectory(c);
           if (!mayList(c)) throw fault("native_rpc_denied");
+          const locals=new Map();
           const hosts = [],
             proofs = [];
           for (const r of result.hosts) {
@@ -418,6 +419,7 @@ export function createNativeCollabRoutes({
               g = proof(c, row, a);
             }
             if (!g) continue;
+            locals.set(r.instanceId,localRoomIdentity(r));
             hosts.push(Object.freeze({ ...r, grantedAccess: a }));
             proofs.push(g);
           }
@@ -433,11 +435,18 @@ export function createNativeCollabRoutes({
           }
           const resume=ow&&archives&&owned.canResume?.(ow)===true;
           const capabilities=[...(activeContext&&policy.liveCommandScope?.(c.peer)?["pocket-live-commands-v1"]:[]),...(archives?["pocket-server-directory-v1"]:[]),...(resume?["pocket-resume-archive-v1"]:[]),...(transfer&&typeof owned.release==="function"?["pocket-owned-release-v1"]:[]),...(transfer?["pocket-owned-desktop-transfer-v1"]:[]),...(ow?["pocket-owned-sessions-v1",...(typeof owned.controls==="function"?["pocket-owned-models-v1"]:[])]:[]),...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
+          const projected=await Promise.all(hosts.map(async h=>{
+            const info=locals.get(h.instanceId);
+            if(!info)return h;
+            const labelKey=archives&&historyDisplayKey(archives.scope,info.sessionId);
+            const check=h.relayConnected&&h.grantedAccess==="control"&&capabilities.includes("pocket-live-commands-v1");
+            return Object.freeze({...h,...(labelKey?{labelKey}:{}),...(check?{commandsReady:await probeCommandRoom(info)}:{})});
+          }));
           const guard = () => mayList(c) && proofs.every((g) => g.ok()) &&
             (!archives||archives.ok()) && (!ow || ow.ok()) && (!resume || owned.canResume(ow)) && (!transfer || desktop.available(ow)) && (!mobileWitness || (mobile.current() && mobileWitness.ok()));
           if (!guard()) throw fault("native_rpc_denied");
           policy.markDirectory?.(c.peer,hosts.length?"rooms":"empty");
-          return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts), ...(capabilities.length?{capabilities}:{}) }), guard);
+          return response(Object.freeze({ version: 1, hosts: Object.freeze(projected), ...(capabilities.length?{capabilities}:{}) }), guard);
         } finally {
           c.listing = false;
         }

@@ -1,4 +1,4 @@
-# OMP Pocket 主机插件 · 0.6.0-beta.18
+# OMP Pocket 主机插件 · 0.6.0-beta.19
 
 用手机加入电脑上正在运行的原生 OMP 协作会话。手机退出，电脑继续；想留下一段对话在手机上看，也可以单独保存只读快照。服务器只安装一个 OMP Pocket 插件，不需要再安装 OMP Mobile、Node.js 或新的中继。
 
@@ -13,6 +13,10 @@
 ```
 
 此设置只影响交互终端的 `omp`、`omp -c`、`omp --continue` 和 `omp --model NAME`。手机可同时加入在线房间。用 `omp-private` 跳过自动协作，保存到默认历史库的普通记录仍受已授予的历史权限管理。已启动的旧会话须在原终端开启协作。主机重启后，首次使用协作启动器可尝试唤醒已配对的后台。
+
+## 会话列表
+
+配套 beta.19 客户端支持在会话菜单中重命名和置顶，仅保存到当前手机的本地加密存储。授权未变化时，原生在线房间和它的历史记录使用同一个显示标识，重连后可保留名称。显示标识不能用于获得读取或写入权限。手机会检查每个房间是否已接入新版命令。升级之前已启动的终端请在完成当前任务后正常退出，在原目录用 `omp -c` 继续，再刷新手机列表。
 
 ## 在线协作与手机交接
 
@@ -56,7 +60,7 @@
 
 ---
 
-# OMP Pocket host plugin · 0.6.0-beta.18
+# OMP Pocket host plugin · 0.6.0-beta.19
 
 Join the same live native OMP Collab room from your phone without taking over the desktop. A read-only Mobile snapshot is different: it lets the selected phone read text saved by the host, but cannot wake the session, send input or change its model.
 

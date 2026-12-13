@@ -153,7 +153,10 @@ export function installContextSource(omp,{root=defaultRoot(),verifyRoom=verifySt
   const activate=(e,c)=>{set(e,c);if(closed||server||!ctx)return;
     let f;try{f=socketPath(root,pid);if(fs.lstatSync(f,{throwIfNoEntry:false}))return;}catch{return;}
     const srv=net.createServer(socket=>{socket.on("error",()=>{});if(!ctx||active>=2){socket.destroy();return;}active++;
-      void (async()=>{try{const q=await line(socket,10000,1500);if(q?.command)validateCommand(q);else validateQ(q);need(q.pid===pid);
+      void (async()=>{try{const q=await line(socket,10000,1500);if(q?.v===2&&exact(q,["v","pid","sessionId"])&&q.pid===pid&&uuid(q.sessionId)){
+          socket.end(JSON.stringify({commandsReady:ctx?.sessionManager.getSessionId()===q.sessionId})+"\n");return;
+        }
+        if(q?.command)validateCommand(q);else validateQ(q);need(q.pid===pid);
         const captured=ctx,re=epoch;
         need(captured?.sessionManager.getSessionId()===q.sessionId&&await verifyRoom(q)&&captured===ctx&&re===epoch&&!closed);
         if(q.command){
@@ -223,10 +226,26 @@ export async function sendLiveCommand(binding,command,valid){
     sessionId:binding.sessionId,access:binding.access,check:null,command};
   need(valid());
   const result=await request(q,defaultRoot(),valid);
+  if(valid()&&exact(result,["ok"])&&result.ok===false)
+    return {status:"unsupported",text:"这间房未能处理命令。旧会话请在电脑端正常退出后用 omp -c 续接，再从手机加入。",models:[]};
   need(valid()&&exact(result,["status","text","models"])&&
     ["ok","busy","blocked","unsupported","staged"].includes(result.status)&&
     typeof result.text==="string"&&result.text.length<=2000&&Array.isArray(result.models)&&result.models.length<=64&&
     (command.action==="models"||result.models.length===0)&&
     result.models.every(m=>exact(m,["ref","label"])&&uuid(m.ref)&&typeof m.label==="string"&&m.label.length<=256));
   return result;
+}
+
+
+// Capability probe only. No context, model queries or command execution.
+export async function probeCommandRoom({pid,sessionId}){
+  let s;
+  try{
+    const f=socketPath(defaultRoot(),pid),stamp=socketStamp(f);
+    s=net.connect(f);s.on("error",()=>{});
+    const response=line(s,128,350);
+    s.once("connect",()=>s.write(JSON.stringify({v:2,pid,sessionId})+"\n"));
+    const r=await response;
+    return socketStamp(f)===stamp && r?.commandsReady===true;
+  }catch{return false;}finally{s?.destroy();}
 }

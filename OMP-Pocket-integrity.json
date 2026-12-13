@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "baseCommit": "e7e68764b1ccfc40032b3a03d0b880354f0f365f",
-  "version": "0.6.0-beta.18",
+  "baseCommit": "e31739b7cb8444b22040ad70692adb62cf1c9b11",
+  "version": "0.6.0-beta.19",
   "sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "NOTICE": "ef2c89a21e9fd0304bdc0c2df8dd2c35d2439283da2dcf6c6fe4c0522b903cee",
-    "README.md": "228bdf546577102f22841a85c257a464e718a6d67d5f672f9c443e46955a0edf",
+    "README.md": "fc16eb2892b9e514203da8d36dc065111ce821f056a2986229afdd3cfc9c2e31",
     "daemon/UPSTREAM-SOURCES.md": "2b593fe5724a4944a765cdd70376ea6d5153706d997d619a653a1cdf5fb2f7dd",
     "daemon/package.json": "cc9157892256ca4c1e800bdb6ce52c4360b10b0722ac3a7563a8319d7aa05d98",
-    "daemon/src/active-context.mjs": "a83c0100eafef7ff9085f6d96cd56ac7a4458389fcac62c153021fcec0ed7711",
+    "daemon/src/active-context.mjs": "152ed01e92011f9d2b35a18bc396952b22364630b42d33c293665dcca38a225e",
     "daemon/src/admission.mjs": "f7c9150d7aa4d5866151aad3a7e5502437eaff703253aeb0c6ee1ae059fc8590",
     "daemon/src/approval-bridge.mjs": "1c6bef7a7e4379812aa4ad6fdc172c47877effd0e25bb5dce7fda4acdefbfddb",
     "daemon/src/approval-media.mjs": "47bd2fa36038f908fde7e116a80a3a2bde883666db17384e60baed445903fb01",
@@ -25,13 +25,13 @@
     "daemon/src/live-commands.mjs": "dcaf321c6af7812e9f8037090716b8b8559accb18a17d4cc5028b6bc165ebfb6",
     "daemon/src/native-account-proof.mjs": "70fa70896bee828862b746e725b1fd64da2940a86a169578800dee12e0421afe",
     "daemon/src/native-collab-consent.mjs": "bc07ec8c204b885229fc489644d326e18256ef12aa9c5b6268ab2608af4b70d1",
-    "daemon/src/native-collab-discovery.mjs": "d747cd2afeb54e06ae59731e011e7183b156e8ef533eb4cd5cfe5eac280cab3d",
+    "daemon/src/native-collab-discovery.mjs": "677c7768e454f3518d9336624c3d9ac7e8703cc73bd8b1528304fbdf7746c891",
     "daemon/src/native-collab-join-stream.mjs": "ec566530f86ab24a72f5513cbae1282c30cf568c90ee9a75db91073911094ed3",
     "daemon/src/native-collab-local-relay.mjs": "c35a05a91bab4bc07ddf5fa6b12eca65c831d4ce4b7f7a45b28e60cdc41d0482",
     "daemon/src/native-collab-room.mjs": "ae671b3d5b6dc5308020eb1b60ac60e52be0ac466aeb66c8c13419ec2554b3f6",
-    "daemon/src/native-collab-routes.mjs": "a1a7391c327125aee177d644ea6a61a5ddb8d38cf1deb4ad120cb5c4dfab4ba9",
+    "daemon/src/native-collab-routes.mjs": "dd239ad0c1d159bb54dca0eb4029ce2e315c5355c4f736277cc58ba0a8a9006e",
     "daemon/src/native-owned-routes.mjs": "5e48a49ef5929e192ae2b42e080e557551f66ce893c455451cf42a94df367783",
-    "daemon/src/native-saved-history.mjs": "afecbe07c3dda6890200bbcfd5101704946c7cb5ebc60e6fc29474a87ab3e1a4",
+    "daemon/src/native-saved-history.mjs": "7e2f9cff20dc6bb70dfcd7972da52501e0646ffd3533d3fba22adb3d13dd2675",
     "daemon/src/omp-sessions.mjs": "daff875c7037a1a85966cc81c929bd1d05cdf040775a6cf89f6478adf97b7bec",
     "daemon/src/owned-desktop.mjs": "01ded7b114f38a5073ee465a4eb3ed2c686e05fc1ffe4a91013271c88a7cc35c",
     "daemon/src/pocket-layout.mjs": "43afcbc7b340f8f4ae890ead9e21c91eee1e7bfcfee572979479249829fa0837",
@@ -90,6 +90,6 @@
     "omp-pocket-plugin/runtime-policy.mjs": "3fc79cabb1d6a631eb68d709ab6601a8c222fe6582366cd9c158edd9812680a9",
     "omp-pocket-plugin/setup-command.mjs": "d6fde62f086db79e284992b00bf5130ca9d5aa14596c2a4cb5d24f7e518dd3c1",
     "omp-pocket-plugin/setup-wizard.mjs": "18167defc4467700921796b12dbec57692fce74e7afbd67cb41f5b3e60bcb2f4",
-    "package.json": "0bcc990db718f4c1bf48bc69d6bf677b68c3c6ebc5a313c0beaf468be3e6937d"
+    "package.json": "194fb55e00a626ab6ba7328a8749cf285c34f2e31c9c1c821d0302670f1f8661"
   }
 }

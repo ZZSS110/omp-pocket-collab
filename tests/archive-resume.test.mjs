@@ -152,7 +152,7 @@ test('Pocket-owned archive opt-in is bound to the standing witness and revoke re
  },
 );
 
-import {createNativeSavedHistory} from '../daemon/src/native-saved-history.mjs';
+import {createNativeSavedHistory,historyDisplayKey} from '../daemon/src/native-saved-history.mjs';
 test('server directory distinguishes busy journals without issuing readable handles, and pages inactive projects',
  {skip:process.platform!=='linux'},async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'pocket-server-index-'));
@@ -166,7 +166,8 @@ test('server directory distinguishes busy journals without issuing readable hand
    fs.writeFileSync(path.join(dir,'2026-12-12T12-22-22-222Z_'+id+'.jsonl'),[title,header].map(o=>JSON.stringify(o)).join('\n')+'\n',{mode:0o600});
   }
   const probe=ids=>({held:ids.filter(id=>id===locked),unknown:[]});
-  const book=createNativeSavedHistory({root,executable:process.execPath,probe,probeNow:probe});
+  const displayScope=uuid7();
+  const book=createNativeSavedHistory({root,displayScope,executable:process.execPath,probe,probeNow:probe});
   const approved=()=>true,scope=cwd=>cwd==='/work'?'1:2':null;
   const first=await book.list({directory:true},approved,scope);assert(first.guard());assert.equal(first.value.archives.length,25);
   const second=await book.list({directory:true,cursor:first.value.next},approved,scope);assert(second.guard());
@@ -176,4 +177,12 @@ test('server directory distinguishes busy journals without issuing readable hand
   const busy=all.find(x=>x.state==='busy');assert(busy);assert(!busy.title.includes('Entry'));
   await assert.rejects(book.read(busy,approved),hasCode('native_history_stale'));
   assert(!JSON.stringify(all).includes(root));
+  assert.equal(busy.ref,historyDisplayKey(displayScope,locked));
+  assert.notEqual(busy.ref,historyDisplayKey(uuid7(),locked));
+  const other=createNativeSavedHistory({root,displayScope,executable:process.execPath,probe,probeNow:probe});
+  const later=await other.list({directory:true},approved,scope);
+  const r=first.value.archives.find(x=>x.state==="resumable");
+  const same=later.value.archives.find(x=>x.ref===r.ref);
+  assert.ok(same);assert.notEqual(r.revision,same.revision);
+  await assert.rejects(other.read(r,approved),hasCode("native_history_stale"));
 });

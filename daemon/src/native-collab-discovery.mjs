@@ -20,6 +20,9 @@ function failure(code) {
   return error;
 }
 
+// Never include the local process or journal identifier in the phone DTO.
+const identities=new WeakMap();
+export const localRoomIdentity=room=>identities.get(room);
 export function parseNativeCollabListing(bytes) {
   if (!(typeof bytes === "string" || Buffer.isBuffer(bytes)) ||
       Buffer.byteLength(bytes) > MAX_BYTES) throw failure("native_registry_too_large");
@@ -45,11 +48,14 @@ export function parseNativeCollabListing(bytes) {
         !(row.busy == null || typeof row.busy === "boolean")) continue;
     // Even titles/model names/session ids can contain arbitrary paths or URLs.
     // Do not attempt to redact a free-form string or forward it to remote devices.
-    hosts.push(Object.freeze({
+    const projected=Object.freeze({
       instanceId: row.instanceId, generation: row.generation, access: row.access,
       startedAt: row.startedAt, participants: row.participants,
       relayConnected: row.relayConnected, inputRequired: row.inputRequired, busy: row.busy ?? null,
-    }));
+    });
+    hosts.push(projected);
+    if(typeof row.sessionId==="string"&&row.sessionId.length===36&&exactInt(row.pid,1,2147483647))
+      identities.set(projected,Object.freeze({pid:row.pid,sessionId:row.sessionId}));
   }
   return Object.freeze({ version: 1, hosts: Object.freeze(hosts.filter(r => !duplicate.has(r.instanceId))) });
 }

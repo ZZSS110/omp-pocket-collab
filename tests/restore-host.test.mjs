@@ -46,3 +46,12 @@ test("live actions accept only typed fields and never accept destructive researc
  for(const [a,v] of [["goal.show",""],["goal.set","整理项目"],["goal.budget","off"],["goal.budget","200"],["autoresearch",""],["autoresearch","off"]])assert.equal(validLiveInput(a,v),true);
  for(const [a,v] of [["goal.show","extra"],["goal.budget","0"],["goal.set",""],["model","name"],["autoresearch","clear --reset-tree"],["autoresearch","abc\n/other"],["shell","ls"]])assert.equal(validLiveInput(a,v),false);
 });
+
+import {parseNativeCollabListing,localRoomIdentity} from "../daemon/src/native-collab-discovery.mjs";
+test("native discovery retains session identity locally without serializing it",()=>{
+ const sessionId="01800000-1234-7123-8000-987654321abc";
+ const r={instanceId:"test-ins-19",generation:1,pid:12345,sessionId,startedAt:100,access:"control",participants:1,relayConnected:true,inputRequired:false,busy:false};
+ const result=parseNativeCollabListing(JSON.stringify({version:1,hosts:[r]}));
+ assert.deepEqual(localRoomIdentity(result.hosts[0]),{pid:r.pid,sessionId});
+ assert(!JSON.stringify(result).includes(sessionId));assert(!JSON.stringify(result).includes("12345"));
+});

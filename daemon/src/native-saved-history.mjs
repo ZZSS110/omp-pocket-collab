@@ -154,6 +154,12 @@ function cliLeasesNow(executable,ids){
   const [file,args,opts]=leaseArgs(executable,ids);
   return JSON.parse(execFileSync(file,args,{...opts,timeout:1500,killSignal:"SIGKILL",encoding:"utf8",stdio:["ignore","pipe","ignore"]}));
 }
+// A display key is stable only within the current local history grant.
+// Reads/resume still require an issued reference and a fresh per-connection revision.
+export function historyDisplayKey(scope,id){
+  if(typeof scope!=="string"||typeof id!=="string"||!new RegExp("^"+uuidRx+"$").test(scope)||!new RegExp("^"+uuidRx+"$").test(id))return null;
+  return createHmac("sha256",scope).update("pocket-label-v1:"+id).digest("base64url").slice(0,32);
+}
 export function createNativeSavedHistory(options={}){
   const {root,executable,probe=ids=>cliLeases(executable,ids),probeNow=ids=>cliLeasesNow(executable,ids),clock=now}=options;
   if(!Object.hasOwn(options,"probe")&&!Object.hasOwn(options,"probeNow")){
@@ -226,9 +232,9 @@ export function createNativeSavedHistory(options={}){
     const readable=offered.filter(r=>r.state!=="busy");
     for(const r of offered){
       if(r.state==="busy"){
-        refs.push({ref:mac("busy",r.file,r.id),revision:mac("busy-revision",r.tag),title:r.title,updatedAt:r.updatedAt,state:"busy"});continue;
+        refs.push({ref:historyDisplayKey(options.displayScope,r.id)??mac("busy",r.file,r.id),revision:mac("busy-revision",r.tag),title:r.title,updatedAt:r.updatedAt,state:"busy"});continue;
       }
-      const ref=mac("ref",r.file,r.id),revision=mac("revision",r.file,r.tag);
+      const ref=(directory?historyDisplayKey(options.displayScope,r.id):null)??mac("ref",r.file,r.id),revision=mac("revision",r.file,r.tag);
       if(known.size>=MAX_CANDIDATES&&!known.has(ref))known.delete(known.keys().next().value);
       known.set(ref,{...r,ref,revision,until:snap.until});refs.push({ref,revision,title:r.title,updatedAt:r.updatedAt,...(directory?{state:r.state}:{})});
     }
