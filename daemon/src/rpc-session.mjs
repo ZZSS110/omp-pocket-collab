@@ -109,6 +109,7 @@ export class RpcSession extends EventEmitter {
   constructor(options) {
     super();
     this.cwd = options.cwd;
+    this.pinnedDirectory = options.pinnedDirectory;
     this.ompBin = options.ompBin ?? "omp";
     this.extraArgs = options.extraArgs ?? [];
     this.sessionDir = options.sessionDir;
@@ -137,13 +138,13 @@ export class RpcSession extends EventEmitter {
   async start() {
     // rpc-ui gives tools an interactive UI: OMP's approval prompt reaches the
     // phone as an extension `select` request instead of failing closed.
-    const args = ["--mode", "rpc-ui", "--cwd", this.cwd, ...this.extraArgs];
+    const args = ["--mode", "rpc-ui", "--cwd", this.pinnedDirectory ? "." : this.cwd, ...this.extraArgs];
     if (this.resume) args.push("--resume", this.resume);
     else if (this.fork) args.push("--fork", this.fork);
     if (this.autoApprove) args.push("--auto-approve");
     if (this.sessionDir) args.push("--session-dir", this.sessionDir);
     const child = spawn(this.ompBin, args, {
-      cwd: this.cwd,
+      cwd: this.pinnedDirectory ?? this.cwd,
       env: { ...withoutBunFlag(process.env), NO_COLOR: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });

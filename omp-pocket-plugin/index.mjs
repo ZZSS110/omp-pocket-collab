@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import {createDesktopCommand} from "./desktop-command.mjs";
+import {handleOwnedWorkspaceCommand} from "./owned-command.mjs";
 import { installContextSource } from "../daemon/src/active-context.mjs";
 import { createPocketLogoutCommand } from "./logout-command.mjs";
 import { createPocketSetupHandler } from "./setup-command.mjs";
@@ -18,6 +20,7 @@ const autoLaunchPath = fileURLToPath(new URL("./auto-launch.mjs", import.meta.ur
 const launchHint = () => "BUN_BE_BUN=1 " + shQuote(process.execPath) + " --no-install " + shQuote(autoLaunchPath);
 import {
   getNativeConsentStatus,
+  getWorkspaceOwnerWitness,
   grantNativeCollab,
   setNativeHistoryAccess,
   setNativeMobileReadAccess,
@@ -29,8 +32,16 @@ import {
 } from "../daemon/src/native-collab-consent.mjs";
 
 const suggestions = [
-  { value:"setup",label:"setup",description:"首次连接：登录中继、核对手机、选择是否创建快捷方式" },
+  {value:"desktop",label:"desktop",description:"在本机使用 Pocket 专用会话，或把本机写席明确交给手机"},
+  { value:"setup",label:"setup",description:"首次连接：登录中继，核对手机，可选开放手机专用工作区" },
   { value: "login", label: "login", description: "Connect OMP Pocket to your HTTPS relay" },
+  {value:"workspace mobile",label:"workspace mobile",description:"在本机授权当前目录成为手机专用工作区"},
+  {value:"workspace mobile status",label:"workspace mobile status",description:"查看专用工作区授权"},
+  {value:"workspace mobile resume",label:"workspace mobile resume",description:"查看或显式授权手机在普通 OMP 已释放的原历史文件上继续会话"},
+  {value:"workspace mobile resume on",label:"workspace mobile resume on",description:"用本机逐键确认授权继续已释放的普通 OMP 原会话"},
+  {value:"workspace mobile resume all",label:"workspace mobile resume all",description:"用本机逐键确认允许从所有普通历史原始项目目录继续；新建会话仍限指定工作区"},
+  {value:"workspace mobile resume status",label:"workspace mobile resume status",description:"查看普通历史续接是否已授权"},
+  {value:"workspace mobile off",label:"workspace mobile off",description:"撤销专用工作区授权"},
   { value:"logout",label:"logout",description:"Sign out this host locally; keep running OMP sessions" },
   { value: "status", label: "status", description: "Inspect the local host without starting it" },
   { value: "history", label: "history", description: "Manage read-only access to saved sessions for the selected phone" },
@@ -48,8 +59,8 @@ const safeErrors = Object.freeze({
 });
 
 export function createPocketExtension({
-  host = getHost,
-  readConsent = getNativeConsentStatus,
+  desktopDependencies={},host = getHost,ownedWorkspaceCommand=handleOwnedWorkspaceCommand,
+  readConsent = getNativeConsentStatus, readOwnedWitness = getWorkspaceOwnerWitness,
   listRooms = listNativeCollabLocalRooms,
   pick = pickNativeOwnerGrant,
   grant = grantNativeCollab,
@@ -66,8 +77,9 @@ export function createPocketExtension({
 } = {}) {
   return function pocketExtension(omp) {
     installContextSource(omp);
+    const desktop=createDesktopCommand({host,...desktopDependencies});
     const setup = createPocketSetupHandler({ getHost: host });
-    const wizard = createPocketSetupWizard({login:setup,readConsent,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint});
+    const wizard = createPocketSetupWizard({login:setup,readConsent,readOwnedWitness,ownedWorkspaceCommand,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint});
     const logout = createPocketLogoutCommand({getHost:host});
     const hostStatus = async (ctx) => {
       try {
@@ -78,6 +90,11 @@ export function createPocketExtension({
     const readyHost = async (ctx) => {
       const state = await hostStatus(ctx);
       return state?.running === true && state.nativeReady === true && state.autoSessionSharingSupported === true;
+    };
+    const archiveReady = async (ctx) => {
+      if(!checkDefaultHistoryLayout({home:homedir(),env:process.env}))return "layout";
+      const state=await hostStatus(ctx);
+      return state?.running===true&&state.nativeReady===true&&state.autoSessionSharingSupported===true&&state.ownedWorkspaceSetup===true&&state.historySupported===true;
     };
     const automatic = createPocketAutoCommand({ readConsent, enableAuto, disableAuto, launchHint, readyHost, hostStatus });
     const history = createHistoryCommand({
@@ -98,6 +115,8 @@ export function createPocketExtension({
         suggestions.filter(({ value }) => value.startsWith(prefix.trim())),
       async handler(args, ctx) {
         const input = typeof args === "string" ? args.trim() : "";
+        if (/^desktop(?:\s|$)/u.test(input))return desktop(input,ctx);
+        if (/^workspace mobile(?:\s|$)/u.test(input))return ownedWorkspaceCommand(input,ctx,{ready:readyHost,archiveReady});
         if (/^setup(?:\s|$)/u.test(input)) return wizard(input,ctx);
         if (/^mobile(?:\s|$)/u.test(input)) {
           if(ctx.mode!=="tui"||ctx.hasUI!==true||ctx.agent?.kind!=="main"||typeof ctx.ui?.input!=="function")return;

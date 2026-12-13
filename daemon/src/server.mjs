@@ -40,6 +40,7 @@ import { UPLOAD_BODY_BYTES, Uploads, withFiles } from "./uploads.mjs";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PROTOCOL = 1;
+const desktopOwnerListener=Symbol("main-loopback-owner-listener");
 const DEFAULT_PORT = 0;
 const DEFAULT_TOKEN_FILE = join(pocketRootPath(), "token");
 const DEFAULT_REGISTRY_FILE = join(pocketRootPath(), "sessions.json");
@@ -980,7 +981,7 @@ class Daemon {
     this.transcripts = new TranscriptStore(options.transcriptDir ?? join(dirname(options.registryFile ?? DEFAULT_REGISTRY_FILE), "transcripts"));
     /** Session files read for a transcript the daemon has not cached, kept while the file is unchanged. */
     this.files = new Map();
-    this.server = createServer((req, res) => void this.admitHttp(req, res));
+    this.server = createServer((req, res) => void this.admitHttp(req, res, desktopOwnerListener));
     // Compressed frames: a snapshot is JSON text, several times smaller deflated, and
     // the phone's WebSocket client (OkHttp) asks for permessage-deflate on its own.
     this.wsServer = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1_024 } });
@@ -1069,13 +1070,28 @@ class Daemon {
           this.options.ompHome === DEFAULT_OMP_HOME && isAbsolute(this.options.omp ?? "") &&
           checkDefaultHistoryLayout({home:homedir(),env:process.env});
         this.defaultHistoryLayout = defaultHistoryLayout;
-        let mobile;
+        let mobile,owned,desktop;
         if(pluginHost){
           // Lazy: installing or running ordinary OMP Mobile never creates Pocket state.
           try{
             const {verifyPocketRuntimeRoot,readPocketOwnerId}=await import("./pocket-layout.mjs");
             const root=verifyPocketRuntimeRoot(),owner=readPocketOwnerId();
             if(root&&owner&&this.options.registryFile===join(root,"sessions.json")){
+              if(this.options.ompHome===DEFAULT_OMP_HOME&&isAbsolute(this.options.omp??"")&&process.versions.bun){
+                const {getWorkspaceOwnerWitness}=await import("./native-collab-consent.mjs");
+                const {pocketOwnedManager}=await import("./pocket-owned-manager.mjs");
+                owned=pocketOwnedManager({root,owner,omp:this.options.omp,liveWitness:getWorkspaceOwnerWitness,
+                  current:()=>verifyPocketRuntimeRoot()===root&&readPocketOwnerId()===owner});
+              }
+              if(owned)try{
+                const {issueDesktopOwnerKey,readDesktopOwnerKey}=await import("./desktop-owner-key.mjs");
+                const {createDesktopTransfer}=await import("./owned-desktop.mjs");
+                const {getWorkspaceOwnerWitness}=await import("./native-collab-consent.mjs");
+                const ident={owner,pid:process.pid,startedAt:this.startedAt},key=issueDesktopOwnerKey(root,ident);
+                this.desktopOwnerOK=()=>{try{return readDesktopOwnerKey(root,ident)===key;}catch{return false;}};
+                this.desktopIncomingOK=k=>tokenMatches(k,key)&&this.desktopOwnerOK();
+                desktop=createDesktopTransfer({owned,read:()=>this.desktopOwnerOK()?getWorkspaceOwnerWitness({serverUrl:this.relay?.serverUrl}):null});
+              }catch{/* No independent valid local operator key: do not enable transfer. */}
               const {createPocketMobileHistory}=await import("./pocket-mobile-history.mjs");
               mobile=createPocketMobileHistory({daemon:this,root,owner,
                 current:()=>verifyPocketRuntimeRoot()===root && readPocketOwnerId()===owner});
@@ -1087,6 +1103,7 @@ class Daemon {
           executable: this.options.omp ?? "omp",
           policy: consent.policy,
           ...(mobile?{mobile}:{}),
+          ...(owned?{owned}:{}),...(desktop?{desktop}:{}),
           ...(pluginHost && isAbsolute(this.options.omp ?? "") ? {activeContext:{}} : {}),
           ...(defaultHistoryLayout() ? {
             history: {
@@ -1097,8 +1114,10 @@ class Daemon {
           } : {}),
         });
         this.relay = new RelayHost({...this.relay.options, nativeCollab: nativeService});
-        this.nativeLocal = nativeLocal;
+        this.nativeLocal = nativeLocal;this.pocketDesktop=desktop;
         this.mobileReadReady=()=>mobile?.current()===true;
+        // Local supervisor capability, not a device/workspace grant or live worker.
+        this.ownedSetupReady=()=>{try{if(!owned)return false;owned.inspectLocal();return true;}catch{return false;}};
       }
     } catch {
       try { await nativeService?.stop(); } catch { /* Preserve existing relay. */ }
@@ -1144,7 +1163,7 @@ class Daemon {
     return `http://${this.options.host}:${this.options.port}`;
   }
 
-  async admitHttp(req, res) {
+  async admitHttp(req, res, listener) {
     if (this.admission !== undefined) {
       let verdict;
       try {
@@ -1157,7 +1176,7 @@ class Daemon {
         return;
       }
     }
-    await this.handleHttp(req, res);
+    await this.handleHttp(req, res, listener);
   }
 
   async admitUpgrade(req, socket, head) {
@@ -1178,8 +1197,36 @@ class Daemon {
     this.handleUpgrade(req, socket, head);
   }
 
-  async handleHttp(req, res) {
+  async handleHttp(req, res, listener) {
     const url = new URL(req.url ?? "/", this.baseUrl());
+    if(/^\/pocket\/desktop(?:\/|$)/u.test(url.pathname)){
+      // No referrer, cookies, Origin, fetch, proxy/forwarded headers, URL tokens or
+      // alternate/tunnel listener. Owner key is independent of the relay/mobile bearer.
+      const h=req.headers,p=this.server.address()?.port,op=url.pathname.slice("/pocket/desktop/".length);
+      const required=Object.freeze({"authorization":1,"host":1,"content-length":1,"content-type":1,"x-omp-pocket-desktop-owner":1,"x-omp-mobile-probe":1});
+      const counts={};for(let i=0;i<(req.rawHeaders?.length??0);i+=2){const k=req.rawHeaders[i].toLowerCase();if(Object.hasOwn(required,k))counts[k]=(counts[k]??0)+1;}
+      const allowed=()=>listener===desktopOwnerListener&&process.env.OMP_POCKET_PLUGIN_HOST==="1"&&this.options.host==="127.0.0.1"&&
+        req.socket.localAddress==="127.0.0.1"&&req.socket.remoteAddress==="127.0.0.1"&&req.socket.localPort===p&&h.host==="127.0.0.1:"+p&&
+        req.method==="POST"&&req.url===url.pathname&&h[RELAY_HEADER]===undefined&&Object.keys(h).every(k=>!/^origin$|^cookie$|^referer$|^sec-fetch-|^x-forwarded-|^forwarded$|^via$|^transfer-encoding$/i.test(k))&&
+        Object.keys(required).every(k=>counts[k]===1)&&h["content-type"]==="application/json"&&h["x-omp-mobile-probe"]==="1"&&
+        /^Bearer [^ ]+$/u.test(h.authorization??"")&&tokenMatches(h.authorization.slice(7),this.token)&&
+        this.desktopIncomingOK?.(h["x-omp-pocket-desktop-owner"])===true&&!!this.pocketDesktop;
+      if(!allowed()){sendJson(res,403,{error:"owner_local_only"});return;}
+      if(!["list","create","claim","read","send","offer","cancel","offerState","recovery","recover","release"].includes(op)||!/^\d{1,5}$/u.test(h["content-length"])||Number(h["content-length"])>16384){sendJson(res,400,{error:"invalid_request"});return;}
+      try{const body=await readBody(req,16384);if(!allowed())throw Error();const out=await this.pocketDesktop.local(op,body);
+        if(!allowed())throw Error();sendJson(res,200,out);
+      }catch(e){
+        // Do not turn an async stock readiness failure into a misleading account
+        // revocation. Only the still-verified, local owner can see this one bit.
+        // Never expose the worker error, identity, filesystem or transcript.
+        let stillOwner=false;try{stillOwner=allowed()===true;}catch{}
+        if(!stillOwner){sendJson(res,403,{error:"unavailable"});return;}
+        const c=e?.code;
+        if(c==="native_owned_not_ready"){sendJson(res,412,{error:"session_not_ready"});return;}
+        sendJson(res,c==="native_rpc_invalid"?400:c==="native_owned_busy"||c==="native_owned_stale"?409:403,{error:c==="native_owned_busy"?"busy":c==="native_owned_stale"?"stale":"unavailable"});
+      }
+      return;
+    }
     res.setHeader("access-control-allow-origin", "*");
     res.setHeader("access-control-allow-headers", "authorization, content-type");
     res.setHeader("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
@@ -1237,7 +1284,7 @@ class Daemon {
               ...(req.headers[RELAY_HEADER]===undefined && req.socket.localAddress==="127.0.0.1" &&
                   req.socket.remoteAddress==="127.0.0.1" && req.headers.origin===undefined &&
                   req.headers.cookie===undefined && req.headers["sec-fetch-site"]===undefined
-                ? {pocketLogout:this.relay?.pocketLogoutStatus?.()} : {}),
+                ? {pocketLogout:this.relay?.pocketLogoutStatus?.(),...(listener===desktopOwnerListener&&this.pocketDesktop&&this.desktopOwnerOK?.()?{ownedDesktopTransfer:1}:{}),ownedWorkspaceSetup:this.nativeLocal!==undefined && this.ownedSetupReady?.()===true} : {}),
               mobileReadSupported:this.nativeLocal !== undefined && this.mobileReadReady?.()===true,
               historySupported: this.nativeLocal !== undefined && this.defaultHistoryLayout?.() === true,
               standingStatus: this.relay?.nativeCollab?.standingStatus?.() ?? "unavailable",

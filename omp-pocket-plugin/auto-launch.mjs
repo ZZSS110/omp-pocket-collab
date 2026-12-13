@@ -146,7 +146,19 @@ export async function preparePocketAutoLaunch({readConsent,executable=process.ex
   need(pocketStockBanner(version),"auto_launch_unsupported");
   const a=authority(readConsent()),overlays=ambientOverlays(clean,cwd,home);
   const argsFor=(...items)=>run(executable,items,{cwd,env:probes});
-  need(pocketRegistryOwns(parse(await argsFor("plugin","list","--json")),ownRoot),"auto_launch_plugin_not_enabled");
+  // A local install is registered under its user link, while Bun resolves
+  // import.meta.url to the package directory. Only accept that specific link.
+  const registry=parse(await argsFor("plugin","list","--json"));
+  const userLink=path.join(home,".omp","plugins","node_modules","omp-pocket");
+  const registered=()=>{
+    if(pocketRegistryOwns(registry,ownRoot))return true;
+    if(!pocketRegistryOwns(registry,userLink))return false;
+    try{
+      const s=fs.lstatSync(userLink);
+      return s.isSymbolicLink()&&s.uid===uid()&&fs.realpathSync(userLink)===ownRoot;
+    }catch{return false;}
+  };
+  need(registered(),"auto_launch_plugin_not_enabled");
   const inspect=async(code,...items)=>{try{return parse(await argsFor(...items));}catch{deny(code);}};
   const dir=await inspect("auto_launch_registry_contract","collab","list","--json");
   need(pocketDirectoryContract(dir),"auto_launch_registry_contract");
@@ -179,7 +191,7 @@ export async function preparePocketAutoLaunch({readConsent,executable=process.ex
   // Caller's args cannot smuggle --config, arbitrary paths, prompts, subcommands,
   // takeovers, gateway selection, role/port or peer IDs. Pin our layer LAST.
   const argv=Object.freeze([...safeArgs,"--config",overlay]);
-  const recheck=()=>{const now=authority(readConsent());need(same(now,a),"auto_launch_changed");privateOverlay(ownerDir,a,scope);return true;};
+  const recheck=()=>{need(registered(),"auto_launch_plugin_not_enabled");const now=authority(readConsent());need(same(now,a),"auto_launch_changed");privateOverlay(ownerDir,a,scope);return true;};
   recheck();
   return Object.freeze({executable,argv,scope,relayOrigin:a.origin,recheck});
 }

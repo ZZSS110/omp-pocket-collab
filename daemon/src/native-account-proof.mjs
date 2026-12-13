@@ -56,7 +56,7 @@ export async function verifyNamedPhone({serverUrl,hostBinding,member,metadata,re
     }
     const raw=readCredential(),fresh=namedAccountMetadata(raw);
     if(!fresh||fresh.binding!==metadata.binding||fresh.marker!==member.membershipId||fresh.accessUntil<=now()+3000||fresh.refreshUntil<=now())return reject('account_rejected');
-    const timeout=AbortSignal.timeout(4500);
+    const timeout=AbortSignal.timeout(12000);
     const request=async(path)=>{
       const url=origin+path;
       const response=await fetcher(url,{method:'GET',headers:{authorization:'Bearer '+raw.accessToken,accept:'application/json'},

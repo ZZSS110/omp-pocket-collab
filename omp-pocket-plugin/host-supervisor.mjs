@@ -3,6 +3,7 @@
 // change files or contact an account. The phone never receives the owner bearer.
 import {openPocketLayout,pocketRootPath,legacyPocketHint,legacyProcessState,pocketDaemonFlags} from "../daemon/src/pocket-layout.mjs";
 import fs from 'node:fs';
+import {desktopPaths,checkDesktopRequest,checkDesktopReply} from './desktop-contract.mjs';
 import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,7 +16,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const trouble = (code) => Object.assign(new Error(code), { code });
 function requireThat(value, code) { if (!value) throw trouble(code); }
-const known = new Set(['legacy_pocket_running','legacy_owner_unverified','owner_lock','origin_required','origin_mismatch','invalid_origin','not_running','unsupported','existing_daemon','storage_unsafe','busy','host_changed','start_failed','unavailable','auth_failed','identity_invalid','invalid_input','read_only','native_unavailable','guard_unavailable','credentials_invalid','auth_unknown','logout_changed','logout_stopped','logout_unsupported','logout_pending','logout_unavailable','logout_anonymous']);
+const known = new Set(['desktop_not_ready','desktop_unsupported','desktop_changed','desktop_conflict','desktop_uncertain','legacy_pocket_running','legacy_owner_unverified','owner_lock','origin_required','origin_mismatch','invalid_origin','not_running','unsupported','existing_daemon','storage_unsafe','busy','host_changed','start_failed','unavailable','auth_failed','identity_invalid','invalid_input','read_only','native_unavailable','guard_unavailable','credentials_invalid','auth_unknown','logout_changed','logout_stopped','logout_unsupported','logout_pending','logout_unavailable','logout_anonymous']);
 function redacted(error, otherwise = 'unavailable') {return trouble(known.has(error?.code) ? error.code : otherwise);}
 export function httpsOrigin(value) {
   requireThat(typeof value === 'string' && value.length > 0 && value.length < 2048 && !/[\s\\\u0000-\u001f\u007f]/u.test(value), 'invalid_origin');
@@ -116,9 +117,11 @@ function sameInstance(a,b) {
   return !!a && !!b && a.owner===b.owner && a.pid===b.pid && a.startedAt===b.startedAt && a.origin===b.origin && a.url===b.url && a.token===b.token;
 }
 
-async function localRpc(state, route, data) {
+async function localRpc(state, route, data, ownerKey) {
   const {request}=await import('node:http');
-  requireThat(route==='/status' || route==='/relay/login' || route==='/relay/pocket-logout','invalid_input');
+  const desk=Object.values(desktopPaths).includes(route);
+  requireThat(desk ? typeof ownerKey==="string"&&/^[A-Za-z0-9_-]{43}$/u.test(ownerKey) : ownerKey===undefined,"read_only");
+  requireThat(desk || route==='/status' || route==='/relay/login' || route==='/relay/pocket-logout','invalid_input');
   // No proxy, DNS, redirect, ambient account or credentials in a URL. Always one IPv4 loopback request.
   const method=data===undefined?'GET':'POST'; const body=data===undefined?undefined:Buffer.from(JSON.stringify(data),'utf8');
   return await new Promise((resolve,reject)=>{
@@ -126,9 +129,9 @@ async function localRpc(state, route, data) {
     function done(err,value){if(finished)return;finished=true;clearTimeout(timer);for(const b of chunks)b.fill(0);body?.fill(0); err?reject(err):resolve(value);}
     try{
       req=request({protocol:'http:',hostname:'127.0.0.1',port:state.port,path:route,method,agent:false,
-        headers:{'authorization':'Bearer '+state.token,'x-omp-mobile-probe':'1','accept':'application/json',...(body?{'content-type':'application/json','content-length':String(body.byteLength)}:{})}},rsp=>{
-        if(rsp.statusCode!==200){rsp.resume();done(trouble(route==='/relay/login'?([400,401,403,409].includes(rsp.statusCode)?'auth_failed':'auth_unknown'):'unavailable')); return;}
-        rsp.on('data',b=>{count+=b.length;if(count>32768){req.destroy();done(trouble('unavailable'));return;}chunks.push(Buffer.from(b));});
+        headers:{'authorization':'Bearer '+state.token,'x-omp-mobile-probe':'1',...(desk?{'x-omp-pocket-desktop-owner':ownerKey}:{}),'accept':'application/json',...(body?{'content-type':'application/json','content-length':String(body.byteLength)}:{})}},rsp=>{
+        if(rsp.statusCode!==200){rsp.resume();done(trouble(desk?(rsp.statusCode===412?'desktop_not_ready':rsp.statusCode===409?'desktop_conflict':rsp.statusCode===403?'desktop_changed':'desktop_uncertain'):route==='/relay/login'?([400,401,403,409].includes(rsp.statusCode)?'auth_failed':'auth_unknown'):'unavailable')); return;}
+        rsp.on('data',b=>{count+=b.length;if(count>(route===desktopPaths.read?524288:32768)){req.destroy();done(trouble('unavailable'));return;}chunks.push(Buffer.from(b));});
         rsp.on('error',()=>done(trouble(route==='/relay/login'?'auth_unknown':'unavailable')));
         rsp.on('end',()=>{if(finished)return;const bytes=Buffer.concat(chunks);try{done(null,JSON.parse(bytes.toString('utf8')));}catch{done(trouble('unavailable'));}finally{bytes.fill(0);}});
       });
@@ -191,6 +194,8 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     const standingDiagnostics = projectStandingDiagnostic(row.standingDiagnostics);
     return Object.freeze({
       server:origin,running:true,paired:q.paired,online:q.online,nativeReady:row.nativeReady===true,
+      ...(row.ownedDesktopTransfer===1?{ownedDesktopTransfer:1}:{}),
+      ...(row.ownedWorkspaceSetup===true?{ownedWorkspaceSetup:true}:{}),
       ...(row.mobileReadSupported===true?{mobileReadSupported:true}:{}),
       ...(row.autoSessionSharingSupported===true?{autoSessionSharingSupported:true}:{}),
       ...(row.historySupported===true?{historySupported:true}:{}),
@@ -281,6 +286,16 @@ export function createLocalHostRuntime({root=ROOT,home=homedir(),omp}={}) {
     saved, state:checkedState, launch, lock:locked, summary,logoutView,
     legacyHint:legacyPocketHint,
     offlineLogoutPending(){if(!current())return false;const m=privateRecord(path.join(relay,'pocket-local-logout.json'));return m!==undefined&&m?.phase!=='out';},
+    async desktop(s,op,params,here){
+      requireThat(Object.hasOwn(desktopPaths,op)&&here()===true,"desktop_changed");
+      const data=checkDesktopRequest(op,params), old=assertCurrent(s);
+      const {readDesktopOwnerKey}=await moduleFile("desktop-key","daemon/src/desktop-owner-key.mjs");
+      assertCurrent(s);requireThat(here()===true,"desktop_changed");
+      const proof={owner:s.owner,pid:s.pid,startedAt:s.startedAt};const key=readDesktopOwnerKey(dir,proof);
+      requireThat(here()===true,"desktop_changed");const r=await localRpc(old,desktopPaths[op],data,key);
+      requireThat(readDesktopOwnerKey(dir,proof)===key,"desktop_changed");
+      assertCurrent(s);requireThat(here()===true,"desktop_changed");return checkDesktopReply(op,data,r);
+    },
     async signOut(s,origin,ticket){assertCurrent(s);await localRpc(s,'/relay/pocket-logout',{ticket});assertCurrent(s);},
     async enroll(state,origin,account,password){
       const s=assertCurrent(state); const rec=saved();chooseOrigin(origin,rec?.origin);
@@ -295,10 +310,20 @@ export function createHostSupervisor(runtime) {
   return async function getHost(input={}) {
     try{
       const {origin,cwd}=input, operation=input.operation??(input.start===false?'status':'login');
-      requireThat(operation==='status'||operation==='login'||operation==='logout','invalid_input');
+      requireThat(operation==='status'||operation==='login'||operation==='logout'||operation==='desktop','invalid_input');
       requireThat(runtime.compatible(),'unsupported');
       const initial=runtime.state(), first=runtime.saved(), requested=origin==null?undefined:httpsOrigin(origin);
       const pinned=chooseOrigin(requested,first?.origin,initial?.origin);
+      if(operation==="desktop"){
+        requireThat(initial&&first&&pinned,"not_running");const still=()=>{const active=runtime.state(),rec=runtime.saved();return sameInstance(initial,active)&&!!rec&&rec.origin===first.origin&&rec.deviceId===first.deviceId;};
+        const verify=async()=>{requireThat(still(),"desktop_changed");const v=await runtime.summary(initial,pinned);requireThat(still()&&v?.paired===true&&v?.nativeReady===true&&v?.online===true&&v?.ownedDesktopTransfer===1,"desktop_unsupported");};
+        await verify();let pending=false;
+        return Object.freeze({async desktop(op,p,here){
+          try{requireThat(!pending,"busy");requireThat(typeof here==="function"&&here()===true,"desktop_changed");const data=checkDesktopRequest(op,p);
+            pending=true;try{await verify();requireThat(here()&&still(),"desktop_changed");const v=await runtime.desktop(initial,op,data,()=>here()&&still());requireThat(here()&&still(),"desktop_changed");return checkDesktopReply(op,data,v);}finally{pending=false;}
+          }catch(e){throw redacted(e,"desktop_uncertain");}
+        }});
+      }
       if(operation==="logout"){
         requireThat(origin==null,"invalid_input");
         if(!initial){

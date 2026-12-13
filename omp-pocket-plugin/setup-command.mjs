@@ -109,7 +109,11 @@ export function createPocketSetupHandler({getHost}) {
           notify(stateText(state)+" 引导只适用于同一中继的已登录账号；不会替换现有配对。","warning"); return;
         }
         const account = raw.account;
-        return Object.freeze({origin:expected, mobileReady:async()=>{
+        return Object.freeze({origin:expected, ownedReady:async()=>{
+          const row=await host.status(),s=checkedStatus(row,expected);
+          return s.paired && s.online && s.nativeReady && !s.localSignout && row.account===account &&
+            row.autoSessionSharingSupported===true && row.ownedWorkspaceSetup===true;
+        }, mobileReady:async()=>{
           const row=await host.status(), s=checkedStatus(row,expected);
           return s.paired && s.online && s.nativeReady && !s.localSignout && row.account===account && row.mobileReadSupported===true;
         },check:async()=>{

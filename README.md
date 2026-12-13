@@ -1,16 +1,10 @@
-# OMP Pocket 主机插件 · 0.6.0-beta.12
+# OMP Pocket 主机插件 · 0.6.0-beta.16
 
 用手机加入电脑上正在运行的原生 OMP 协作会话。手机退出，电脑继续；想留下一段对话在手机上看，也可以单独保存只读快照。服务器只安装一个 OMP Pocket 插件，不需要再安装 OMP Mobile、Node.js 或新的中继。
 
 ## 安装或更新
 
-在 Linux/WSL 服务器的普通终端运行（不是 OMP 聊天框；此固定链接在对应 Release 发布后生效）：
-
-```sh
-curl -fsSL https://github.com/ZZSS110/omp-pocket-collab/releases/download/v0.6.0-beta.12/install-omp-pocket.sh | bash
-```
-
-不需要 sudo 或 GitHub 登录。离线安装：从同一 Release 下载脚本和插件，在同一目录运行 `bash ./install-omp-pocket.sh --asset ./OMP-Pocket-host-plugin-v0.6.0-beta.12.tgz`。安装器校验归档以及 OMP 最终注册的文件，不启停服务；`omp plugin list` 应只有一个已启用的 `omp-pocket@0.6.0-beta.12`。普通 `#host-plugin` 更新源不一定指向此预览。
+这是本地测试版。解压匹配的主机包，在普通终端运行 `omp plugin install "$PWD/omp-pocket"`，再用 `omp plugin list` 核对版本。更新前先结束 Pocket 专用任务并按配套说明停止旧版 Pocket 后台，再运行 `omp plugin uninstall omp-pocket`。保留现有登录和会话数据。只安装一个 Pocket 插件。
 
 ## 第一次连接
 
@@ -20,7 +14,15 @@ curl -fsSL https://github.com/ZZSS110/omp-pocket-collab/releases/download/v0.6.0
 
 **从较早的 Pocket 或独立 Mobile 过来？** 此版使用自己的私有主机目录与设备身份；它不会复制旧 Mobile 的登录、手机授权或历史，也不会停止、替换独立 Mobile。首次需要在 Pocket 重新登录并核对新主机。若旧版 **Pocket** 仍运行，先按旧版 Pocket 的方式正常退出后再设置；请勿为了安装 Pocket 而关闭独立 Mobile。新主机设置完成后，重跑 `/pocket setup` 复用此主机，不会自动扩大已有授权。手机若还是旧 APK，只能使用它已经支持的功能，不能因此获得新版内置 Mobile 页面。
 
-## 三种记录，不是一回事
+## 直接继续服务器会话
+
+在要开放的项目目录启动 OMP，使用 `/pocket setup https://relay.example.org` 配对控制手机。运行 `/pocket history on` 开放桌面历史读取。如果还没有授权工作区，用 `/pocket workspace mobile` 设置当前目录和别名。再运行 `/pocket workspace mobile resume on`，在服务器终端逐键输入 `MOBILE RESUME` 确认。用 `/pocket workspace mobile resume status` 查看授权，`/pocket workspace mobile off` 撤销整个手机工作区授权并停止相应的 Pocket 工作进程。
+
+要允许这部手机在不同项目的原始目录续接，在本机运行 `/pocket workspace mobile resume all` 并按提示确认。新建仍限于已授权的单一目录。手机选中主机后自动读取普通会话目录，按在线和离线分组。点击确认后沿用原文件、ID 和模型上下文，发送的新消息写入原会话。只支持默认会话库中可核实的 v3 文件和已授权的原目录，最多 16384 条树记录，排除占用中、结构不兼容或被更改的文件。续接使用禁用工具的进程，不会恢复旧终端任务。只查看时请用历史列表。手机可在授权工作区新建会话，电脑可用 `/pocket desktop` 打开和交接写入权。
+
+需要两端共同发言时，用 `~/.local/bin/omp-pocket` 启动共享桌面会话，在手机选择可发言的在线房间。普通未共享的活跃进程无法远程加入，请先在桌面主动共享或正常退出后再续接。独立 OMP Mobile 主机及只读快照不支持此续接方式。
+
+## 会话与快照
 
 | 想做什么 | 怎么用 |
 |---|---|
@@ -36,17 +38,11 @@ curl -fsSL https://github.com/ZZSS110/omp-pocket-collab/releases/download/v0.6.0
 
 ---
 
-# OMP Pocket host plugin · 0.6.0-beta.12
+# OMP Pocket host plugin · 0.6.0-beta.16
 
 Join the same live native OMP Collab room from your phone without taking over the desktop. A read-only Mobile snapshot is different: it lets the selected phone read text saved by the host, but cannot wake the session, send input or change its model.
 
-**Install or update.** Use the pinned `curl` command at the top of this page in an ordinary Linux/WSL shell, as the user who runs the standalone OMP executable. The URL becomes available when that release is published. Alternatively download its installer and matching archive and run:
-
-```sh
-bash ./install-omp-pocket.sh --asset ./OMP-Pocket-host-plugin-v0.6.0-beta.12.tgz
-```
-
-No system Node, sudo, GitHub sign-in, second Mobile plugin or replacement relay is required. The installer verifies both the downloaded archive and OMP's installed files; it does not restart OMP or launch a service. Check `omp plugin list` for one enabled `omp-pocket@0.6.0-beta.12`. The standard `#host-plugin` feed need not point at a preview.
+**Install or update.** Extract the matching local preview archive. Run `omp plugin install "$PWD/omp-pocket"` and verify with `omp plugin list`. For an upgrade, first stop the previous Pocket host as described in the accompanying notes, then run `omp plugin uninstall omp-pocket`. Preserve account and session data.
 
 **Connect.** Reopen ordinary OMP. In its local main session run **`/pocket setup`**, optionally followed by the HTTPS relay origin. Keep passwords out of command text; use the masked local prompt. On the phone, sign in to the same relay/account and select the new **OMP Pocket** computer. Confirm its phone fingerprint on the host. Only the selected device receives the access you approve. You can optionally create the shortcut; for future shared work, start `~/.local/bin/omp-pocket` in your project. If you skip it, copy the command from `/pocket auto launch`. Leaving a live room on the phone does not terminate the desktop.
 
@@ -59,3 +55,9 @@ No system Node, sudo, GitHub sign-in, second Mobile plugin or replacement relay 
 * Reading eligible saved OMP history separately requires `/pocket history on`. None of these read grants provides a shell, model switching, goal setting, tool approvals, takeover, or the ability to restart a dormant session.
 
 For status use `/pocket status` and `/pocket auto status`. Revoke standing native sharing with `/pocket auto off` or log out locally with `/pocket logout`. Runtime compatibility is based on capabilities and host identity checks, not an OMP version-number allowlist. Local automated tests do not certify a physical phone or your relay.
+
+### Optional: phone-created sessions during `/pocket setup`
+
+In the main OMP terminal, run `/pocket setup` from the directory you want to use. An eligible same-account, paired **control** phone can optionally receive a separate workspace permission. Check the directory and device fingerprint in the local terminal, type a phone-visible nickname, then type `MOBILE START`. Press Enter on an empty nickname or Esc to skip. Only the nickname, not the host path, appears on the phone. This step does **not** launch a session; it lets that phone create separate restricted OMP sessions later. Model requests may incur charges. Shell, project tools, Goal and desktop takeover are not granted. Existing authorizations are not replaced. Use `/pocket workspace mobile status` to inspect, or `/pocket workspace mobile off` to revoke. The previous host without this setup capability safely skips this step.
+
+**Reconnect is not takeover.** When the same paired phone reconnects, its previous Pocket connection and its writer seat are retired. Viewing the list or reading the live Pocket-created session does not reclaim a seat or resend a message. Use the explicit writer claim to continue sending. There is no handoff to another phone, another live writer, or a desktop TUI.

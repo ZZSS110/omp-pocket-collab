@@ -9,7 +9,7 @@ const selected = s => s?.enabled===true && s.trustedPhone?.paired===true &&
   ["view","control"].includes(s.trustedPhone.access) && devices(s).find(d=>d.deviceId===s.trustedPhone.deviceId);
 const same = (a,b) => a && b && a.deviceId===b.deviceId && a.fingerprint===b.fingerprint;
 
-export function createPocketSetupWizard({login,readConsent,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint}) {
+export function createPocketSetupWizard({login,readConsent,readOwnedWitness,ownedWorkspaceCommand,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint}) {
   let busy=false;
   return async (line,ctx) => {
     const ui=ctx?.ui;
@@ -25,6 +25,11 @@ export function createPocketSetupWizard({login,readConsent,enableAuto,setMobile,
     if(busy){say("已有一次设置正在进行；未启动第二次引导。","warning");return;}
     busy=true;
     try{
+      // Bind any later workspace review to the initiating local terminal and directory.
+      const terminal=ctx.sessionManager, sessionId=terminal?.getSessionId?.(), cwd=ctx.cwd, custom=ui.custom;
+      const here=()=>ctx.mode==="tui" && ctx.hasUI===true && ctx.agent?.kind==="main" &&
+        ctx.ui===ui && typeof custom==="function" && ui.custom===custom && ctx.cwd===cwd &&
+        ctx.sessionManager===terminal && typeof sessionId==="string" && sessionId.length>0 && terminal.getSessionId()===sessionId;
       const ticket=await login("login"+(args[1]?" "+args[1]:""),ctx,true);
       if(!ticket)return; // login displayed explicit cancel, failure, or anonymous pairing state
       const ready=async()=>{
@@ -68,6 +73,10 @@ export function createPocketSetupWizard({login,readConsent,enableAuto,setMobile,
         await enableAuto({deviceId:phone.deviceId,access:"control",activeContext:true,serverUrl:ticket.origin},s);
         say("2/3 已保存选定手机的本机授权。可在主机输入 /pocket auto off 撤销。");
       }
+      // Capture the exact enrollment before another asynchronous wizard step. A new
+      // standing grant for the very same fingerprint is still a different permission.
+      const readWitness=()=>readOwnedWitness?.({serverUrl:ticket.origin});
+      const elected=here() && typeof ownedWorkspaceCommand==="function" && phone && readWitness();
       const stillAuthorized=async()=>{
         if(await ticket.check()!=="ready" || !same(phone,selected(readConsent()))){
           say("连接或授权已变化，已停止设置。请用 /pocket auto status 查看当前权限。","warning");return false;
@@ -75,6 +84,12 @@ export function createPocketSetupWizard({login,readConsent,enableAuto,setMobile,
         return true;
       };
       if(!(await stillAuthorized()))return;
+      if(elected && elected.device===phone.deviceId && elected.fingerprint===phone.fingerprint &&
+         here() && await ticket.ownedReady?.()===true){
+        await ownedWorkspaceCommand("workspace mobile",ctx,{read:readWitness,ready:ticket.ownedReady,
+          setup:{elected,here}});
+        if(!(await stillAuthorized()))return;
+      }
       if(typeof setMobile==="function" && await ticket.mobileReady?.()===true){
         const shown=readConsent();
         if(!same(phone,selected(shown))){say("手机身份有变，未设置内置 Mobile。","warning");return;}

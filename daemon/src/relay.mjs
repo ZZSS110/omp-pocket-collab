@@ -670,7 +670,7 @@ export class RelayHost {
   }
 
   async close() {
-    this.nativeCollab?.stop();
+    await this.nativeCollab?.stop();
     await this.cooperative.close();
     await this.connection?.stop().catch(() => undefined);
     await this.connections?.close().catch(() => undefined);

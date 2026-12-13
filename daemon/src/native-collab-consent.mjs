@@ -335,6 +335,18 @@ export function getNativeConsentStatus(opts={}) {
 }
 
 // Protected current picker state for a local desktop snapshot, never handset input.
+// Authority for the separately opted-in workspace. It is not a room or history permission.
+// Called locally by the operator/worker only. Do not expose these identities over RPC.
+export function getWorkspaceOwnerWitness(opts={}){
+  try {
+    const {dir,relayDir}=nativeConsentPaths(opts);assertPocketSignIn(relayDir);
+    const x=readConfig(dir),r=x.trustedPhone;
+    if(!r||r.access!=="control"||x.hostBinding!==readHost(relayDir))return null;
+    const p=readPeers(relayDir).get(r.deviceId),a=localAccount(relayDir);
+    if(!p||!a||(opts.serverUrl!==undefined&&exactAccountOrigin(opts.serverUrl)!==a.origin)||a.refreshUntil<=Date.now()||p.binding!==r.binding||r.accountBinding!==a.binding||p.membershipId!==a.marker)return null;
+    return Object.freeze({epoch:x.epoch,standing:r.id,device:r.deviceId,fingerprint:p.fingerprint});
+  }catch{return null;}
+}
 export function getMobileOwnerWitness(opts={}){
   const s=getNativeConsentStatus(opts),p=pickerProofs.get(s),t=s.trustedPhone;
   const device=s.devices.find(x=>x.deviceId===t?.deviceId);
@@ -431,6 +443,15 @@ export function loadNativeCollabOwnerOptions(opts={}) {
         const end=time();s.accountDiag={id:w.id,state:verified?"verified":"unverified",reason:verified?null:reason};s.attestation=verified?{rule:w.id,at:end,until:Math.min(end+ACCOUNT_TTL,q.auth.accessUntil,q.auth.refreshUntil)}:null;
         const live=bound(peer);return !!live&&(!!live.rule||live.grants.length>0);
       })().finally(()=>{if(s.verifying===ticket)s.verifying=null;});return ticket.promise;
+    },
+    async prepareWorkspace(peer,offered){
+      const b=bound(peer),r=b?.candidate;
+      if(!r||r.access!=="control"||typeof offered!=="function")return null;
+      const w={epoch,standing:r.id,device:b.s.deviceId,fingerprint:b.pin.fingerprint};
+      if(offered(w)!==true)return null; // no account request unless both local consents already exist
+      await policy.prepareDirectory(peer);
+      const ok=()=>{try{const q=bound(peer);return q?.s===b.s&&q.rule?.id===w.standing&&q.rule.access==="control"&&q.s.deviceId===w.device&&q.pin.fingerprint===w.fingerprint&&offered(w)===true;}catch{return false;}};
+      return ok()?Object.freeze({...w,ok}):null;
     },
     async prepareHistory(peer){
       // A manual room grant never authorizes even a history file or account query.

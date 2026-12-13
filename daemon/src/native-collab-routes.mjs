@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in, per-host-account native Collab RPC. No HTTP routes or public listener.
+import {nativeOwnedAdapter,ownedMethods} from "./native-owned-routes.mjs";
 import { readActiveContext } from "./active-context.mjs";
 import { createNativeCollabDiscovery } from "./native-collab-discovery.mjs";
 import { createNativeCollabJoinStreams } from "./native-collab-join-stream.mjs";
@@ -11,7 +12,7 @@ const services = new WeakSet();
 export const isNativeCollabRoutes = (value) => services.has(value);
 export const isNativeCollabMethod = (m) =>
   typeof m === "string" && (m === "omp.collab" || (m.startsWith("omp.collab.") || m==="omp.mobile" || m.startsWith("omp.mobile.")));
-const methods = new Set(["omp.mobile.history.list","omp.mobile.history.read","omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
+const methods = new Set([...ownedMethods,"omp.mobile.history.list","omp.mobile.history.read","omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
 const accessOK = (v) => v === "control" || v === "view";
 const obj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const exact = (o, allowed, required = allowed) =>
@@ -34,6 +35,11 @@ function selection(x) {
   return Object.freeze({ instanceId: x.instanceId, generation: x.generation, access: x.access });
 }
 const errors = Object.freeze({
+  native_owned_not_ready:"SESSION_NOT_READY",
+  native_owned_stale:"FULL_RESYNC_REQUIRED",
+  native_owned_busy:"REQUEST_CONFLICT",
+  native_owned_stock_only:"HARNESS_VERSION_INCOMPATIBLE",
+  native_rpc_limit:"RATE_LIMITED",
   native_context_consent: "PERMISSION_DENIED",
   native_context_unavailable: "SESSION_NOT_READY",
   native_context_stale: "FULL_RESYNC_REQUIRED",
@@ -106,7 +112,7 @@ export function isNativeOnlyPath(path) {
   if (typeof path !== "string") return false;
   let p = path;
   for (let i = 0; i < 3; i++) {
-    if (/^\/(?:r(?:\/|$)|native-collab(?:\/|$)|omp\.collab(?:[\/.]|$)|collab\/native(?:\/|$))/i.test(p))
+    if (/^\/(?:pocket\/desktop(?:\/|$)|r(?:\/|$)|native-collab(?:\/|$)|omp\.collab(?:[\/.]|$)|collab\/native(?:\/|$))/i.test(p))
       return true;
     try {
       const d = decodeURIComponent(p);
@@ -135,6 +141,8 @@ export function createNativeCollabRoutes({
   listNow,
   runLink,
   activeContext, // optional daemon-local source; no remote host or path
+  desktop, // optional, only for retained Pocket-owned workers and local operator receipts
+  owned, // verified local stock supervisor only
   mobile, // host-owned, no remote paths or executable
   history, // trusted host-supplied root, never remote parameters
 } = {}) {
@@ -168,6 +176,20 @@ export function createNativeCollabRoutes({
     c.peer.connectionId === c.conn &&
     c.send.supportsRoomGuard === true;
   const current = (c) => actual(c) && !c.blocked;
+  async function resolveArchive(c,p,allow){
+    if(!history||!c.historyBook||c.readingHistory||archiveInFlight)throw fault("native_history_stale");
+    const book=c.historyBook,w=c.historyWitness;
+    const approved=()=>allow()&&c.historyWitness===w&&c.historyBook===book&&w?.ok()===true&&
+      (history.layoutCurrent===undefined||history.layoutCurrent()===true);
+    if(!approved()||await policy.prepareHistory(c.peer)!==w||!approved())throw fault("native_rpc_denied");
+    if(c.readingHistory||archiveInFlight)throw fault("native_rpc_busy");
+    const at=archiveClock();
+    if(!c.archiveBudget||!takeArchive(c.archiveBudget,4,900,at)||!takeArchive(hostArchiveBudget,8,400,at))throw fault("native_rpc_busy");
+    archiveInFlight=c;c.readingHistory=true;
+    try{return await book.resolveForResume(p,approved);}
+    finally{if(archiveInFlight===c)archiveInFlight=null;c.readingHistory=false;}
+  }
+  const ownedRoutes=nativeOwnedAdapter({owned,desktop,policy,current,resolveArchive});
   const mayList = (c) => {
     try {
       return current(c) && policy.canDiscover(c.peer) === true;
@@ -301,7 +323,7 @@ export function createNativeCollabRoutes({
   }
   function detach(c) {
     if (c.closed) return;
-    c.closed = true;
+    c.closed = true;ownedRoutes.disconnect(c);
     c.epoch++;
     if (c.scope) {
       unwatch(c, c.scope);
@@ -327,6 +349,7 @@ export function createNativeCollabRoutes({
     c.budget--;
     c.pending++;
     try {
+      if(ownedMethods.includes(method))return await ownedRoutes.call(c,method,params);
       if (method==="omp.mobile.history.list" || method==="omp.mobile.history.read"){
         const listing=method.endsWith(".list");
         if(!exact(params,listing?["cursor"]:["ref","revision","cursor"],listing?[]:["ref","revision"]) ||
@@ -351,12 +374,17 @@ export function createNativeCollabRoutes({
       }
       if (method === "omp.collab.history.list" || method === "omp.collab.history.read") {
         const listing=method.endsWith(".list"),keys=listing?["cursor"]:["ref","revision","cursor"];
-        if(!exact(params,keys,listing?[]:["ref","revision"])||Object.values(params).some(v=>typeof v!=="string"||!/^[a-zA-Z0-9_-]{32}$/.test(v)))throw fault("native_rpc_invalid");
+        const recent=listing&&exact(params,["recent"])&&params.recent===true;
+        const directory=listing&&exact(params,["directory","cursor"],["directory"])&&params.directory===true&&
+          (!Object.hasOwn(params,"cursor")||typeof params.cursor==="string"&&/^[a-zA-Z0-9_-]{32}$/.test(params.cursor));
+        if(!recent&&!directory&&(!exact(params,keys,listing?[]:["ref","revision"])||Object.values(params).some(v=>typeof v!=="string"||!/^[a-zA-Z0-9_-]{32}$/.test(v))))throw fault("native_rpc_invalid");
         if(!history||typeof policy.prepareHistory!=="function")throw fault("native_rpc_disabled");
         if(c.readingHistory)throw fault("native_rpc_busy");c.readingHistory=true;
         try{
           const w=await policy.prepareHistory(c.peer);
-          const authorized=()=>current(c)&&!!w&&w.ok()===true&&
+          const ow=listing?await ownedRoutes.witness(c):null;
+          const canResume=ow&&owned.canResume?.(ow)===true;
+          const authorized=()=>current(c)&&(!recent||canResume)&&(!canResume||ow.ok()&&owned.canResume(ow))&&!!w&&w.ok()===true&&
             (history.layoutCurrent===undefined || history.layoutCurrent()===true);
           if(!authorized())throw fault("native_rpc_denied");
           if(archiveInFlight)throw fault("native_rpc_busy");
@@ -364,7 +392,7 @@ export function createNativeCollabRoutes({
           const at=archiveClock();c.archiveBudget??={tokens:4,at};
           if(!takeArchive(c.archiveBudget,4,900,at)||!takeArchive(hostArchiveBudget,8,400,at))throw fault("native_rpc_busy");
           archiveInFlight=c;
-          const b=c.historyBook,op=await b[listing?"list":"read"](params,authorized);
+          const b=c.historyBook,op=await b[listing?"list":"read"](params,authorized,canResume?owned.archiveCwd(ow):null);
           const preflight=()=>authorized()&&c.historyBook===b&&op.fresh();
           const guard=()=>preflight()&&op.guard()&&authorized();
           if(!preflight())throw fault("native_history_stale");
@@ -397,9 +425,16 @@ export function createNativeCollabRoutes({
           if(mobile&&mobile.current() && typeof policy.prepareMobile==="function"){
             try{const w=await policy.prepareMobile(c.peer);if(w?.ok())mobileWitness=w;}catch{/* optional; never grants by fallback */}
           }
-          const capabilities=[...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
+          const ow=await ownedRoutes.witness(c);
+          const transfer=ow&&desktop?.available(ow)===true;
+          let archives=null;
+          if(history&&policy.prepareHistory){
+            try{const h=await policy.prepareHistory(c.peer);if(h?.ok())archives=h;}catch{/* optional */}
+          }
+          const resume=ow&&archives&&owned.canResume?.(ow)===true;
+          const capabilities=[...(archives?["pocket-server-directory-v1"]:[]),...(resume?["pocket-resume-archive-v1"]:[]),...(transfer?["pocket-owned-desktop-transfer-v1"]:[]),...(ow?["pocket-owned-sessions-v1",...(typeof owned.controls==="function"?["pocket-owned-models-v1"]:[])]:[]),...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
           const guard = () => mayList(c) && proofs.every((g) => g.ok()) &&
-            (!mobileWitness || (mobile.current() && mobileWitness.ok()));
+            (!archives||archives.ok()) && (!ow || ow.ok()) && (!resume || owned.canResume(ow)) && (!transfer || desktop.available(ow)) && (!mobileWitness || (mobile.current() && mobileWitness.ok()));
           if (!guard()) throw fault("native_rpc_denied");
           policy.markDirectory?.(c.peer,hosts.length?"rooms":"empty");
           return response(Object.freeze({ version: 1, hosts: Object.freeze(hosts), ...(capabilities.length?{capabilities}:{}) }), guard);
@@ -537,7 +572,7 @@ export function createNativeCollabRoutes({
     revoke(deviceId) {
       const c = byDevice.get(deviceId);
       if (c) {
-        c.blocked = true;
+        c.blocked = true;ownedRoutes.disconnect(c);
         if (c.scope) invalidate(c, c.scope);
         streams.disconnect(c.peer);
         try {
@@ -548,14 +583,16 @@ export function createNativeCollabRoutes({
     disconnectAll() {
       for (const c of [...peers.values()]) detach(c);
     },
-    stop() {
+    async stop() {
       if (stopped) return;
       stopped = true;
       for (const c of [...peers.values()]) detach(c);
       streams.stop();
       try {
-        policy.stop();
-      } catch {}
+        await ownedRoutes.stop();
+      } finally {
+        try{policy.stop();}catch{}
+      }
     },
   });
   services.add(api);

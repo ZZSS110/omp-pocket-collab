@@ -75,7 +75,7 @@ function header(lines,r){
   ok(plain(h)&&h.type==="session"&&h.version===3&&h.id===r.id&&typeof h.cwd==="string"&&path.isAbsolute(h.cwd)&&
     !h.cwd.split(/[\\/]/u).some(s=>s.startsWith("."))&&!own(h,"origin")&&(!own(h,"forkTrigger")||["fork","rewind","edit","retry"].includes(h.forkTrigger)),
     "native_history_format");
-  return {start:i,title:publicTitle(title??h.title)};
+  return {start:i,cwd:h.cwd,title:publicTitle(title??h.title)};
 }
 function project(b,r){
   let raw;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(b);}catch{fail("native_history_format");}
@@ -175,13 +175,14 @@ export function createNativeSavedHistory(options={}){
   function pageToken(kind,scope,offset,until){const str=mac("p",kind,scope,offset);if(cursors.size>=512&&!cursors.has(str))cursors.delete(cursors.keys().next().value);
     cursors.set(str,{kind,scope,offset,until});return str;}
   function cursorOffset(cursor,kind,scope){const p=cursors.get(cursor);ok(p&&p.until>clock()&&p.kind===kind&&p.scope===scope);return p.offset;}
-  async function probeFree(rows,approved){
+  async function probeFree(rows,approved,held=null){
     ok(approved(),"native_rpc_denied");if(!rows.length)return new Set();
     const ids=rows.map(r=>r.id);let data;try{data=await probe(ids);}catch{fail("native_history_lease_unknown");}
     ok(approved(),"native_rpc_denied");
     ok(plain(data)&&Object.keys(data).length===2&&Array.isArray(data.held)&&Array.isArray(data.unknown),"native_history_lease_unknown");
     const blocked=[...data.held,...data.unknown];ok(blocked.length<=ids.length&&new Set(blocked).size===blocked.length&&blocked.every(v=>ids.includes(v)),"native_history_lease_unknown");
     if(data.unknown.length&&blocked.length===ids.length)fail("native_history_lease_unknown");
+    if(held)for(const id of data.held)held.add(id);
     const deny=new Set(blocked);return new Set(ids.filter(v=>!deny.has(v)));
   }
   function idleRightNow(records){
@@ -190,33 +191,50 @@ export function createNativeSavedHistory(options={}){
       return plain(v)&&Object.keys(v).length===2&&Array.isArray(v.held)&&!v.held.length&&Array.isArray(v.unknown)&&!v.unknown.length;
     }catch{return false;}
   }
-  async function list(params,approved){
+  async function list(params,approved,workspaceCwd=null){
     freshness();ok(approved(),"native_rpc_denied");
     if(!params.cursor||!snapshot||snapshot.until<=clock()){ok(!params.cursor);let rows;
       try{rows=await collect(root);}catch(e){if(e?.code==="native_history_limit")throw e;fail("native_history_unavailable");}
       ok(approved(),"native_rpc_denied");snapshot={rows,id:randomBytes(24).toString("base64url"),until:clock()+TTL};}
     const snap=snapshot;let index=params.cursor?cursorOffset(params.cursor,"list",snap.id):0;
-    const accumulated=[];let scanned=0;
+    const directory=params.directory===true,accumulated=[];let scanned=0;
     while(index<snap.rows.length&&accumulated.length<PAGE&&scanned<96){
-      const batch=snap.rows.slice(index,index+Math.min(96-scanned,Math.max(PAGE,40))),free=await probeFree(batch,approved);
+      const batch=snap.rows.slice(index,index+Math.min(96-scanned,Math.max(PAGE,40))),held=new Set(),free=await probeFree(batch,approved,held);
       for(const r of batch){
-        index++;scanned++;if(!free.has(r.id))continue;let title;
+        index++;scanned++;
+        if(!free.has(r.id)){
+          // A locked journal may be changing. List its occupancy without opening
+          // the file or issuing a readable reference, even if its owner exits.
+          if(directory&&held.has(r.id))accumulated.push({...r,title:"桌面会话 · 使用中",state:"busy"});
+          if(accumulated.length===PAGE)break;
+          continue;
+        }
+        let title,state="readonly",cwdStamp;
         try{ok(approved(),"native_rpc_denied");const b=await getBytes(r,65536,{prefix:true});
           const s=b.toString("utf8"),end=s.lastIndexOf("\n");ok(end>=0,"native_history_format");
-          title=header(s.slice(0,end).split("\n"),r).title;
+          const info=header(s.slice(0,end).split("\n"),r);
+          cwdStamp=workspaceCwd?.(info.cwd);
+          if(cwdStamp&&["4","7"].includes(r.id[14])&&info.start===2)state="resumable";
+          if(params.recent===true&&state!=="resumable")continue;
+          title=info.title;
         }catch(e){if(e?.code==="native_rpc_denied")throw e;continue;}
-        accumulated.push({...r,title});if(accumulated.length===PAGE)break;
+        accumulated.push({...r,title,state,cwdStamp});if(accumulated.length===PAGE)break;
       }
     }
-    const final=await probeFree(accumulated,approved),offered=accumulated.filter(r=>final.has(r.id)&&same(r)),refs=[];
+    const final=await probeFree(accumulated.filter(r=>r.state!=="busy"),approved);
+    const offered=accumulated.filter(r=>r.state==="busy"||final.has(r.id)&&same(r)),refs=[];
+    const readable=offered.filter(r=>r.state!=="busy");
     for(const r of offered){
+      if(r.state==="busy"){
+        refs.push({ref:mac("busy",r.file,r.id),revision:mac("busy-revision",r.tag),title:r.title,updatedAt:r.updatedAt,state:"busy"});continue;
+      }
       const ref=mac("ref",r.file,r.id),revision=mac("revision",r.file,r.tag);
       if(known.size>=MAX_CANDIDATES&&!known.has(ref))known.delete(known.keys().next().value);
-      known.set(ref,{...r,ref,revision,until:snap.until});refs.push({ref,revision,title:r.title,updatedAt:r.updatedAt});
+      known.set(ref,{...r,ref,revision,until:snap.until});refs.push({ref,revision,title:r.title,updatedAt:r.updatedAt,...(directory?{state:r.state}:{})});
     }
     const expires=clock()+2500;
-    const fresh=()=>clock()<expires&&snapshot===snap&&snap.until>clock()&&offered.every(same);
-    const guard=()=>fresh()&&idleRightNow(offered)&&fresh();
+    const fresh=()=>clock()<expires&&snapshot===snap&&snap.until>clock()&&readable.every(same);
+    const guard=()=>fresh()&&idleRightNow(readable)&&fresh();
     return {value:{version:1,archives:refs,next:index<snap.rows.length?pageToken("list",snap.id,index,snap.until):null},fresh,guard};
   }
   async function read({ref,revision,cursor},approved){
@@ -236,5 +254,14 @@ export function createNativeSavedHistory(options={}){
     return {value:{version:1,ref,revision,rows:rows.slice(start,end),next:start>0?pageToken("read",scope,start,r.until):null},
       fresh,guard:()=>fresh()&&idleRightNow([r])&&fresh()};
   }
-  return Object.freeze({list,read});
+  // Only the connection's own book can resolve an opaque selection. Never serialize this value.
+  async function resolveForResume({ref,revision},approved){
+    const preview=await read({ref,revision},approved),r=known.get(ref);
+    const fresh=()=>approved()&&known.get(ref)===r&&clock()<r.until&&same(r);
+    ok(preview.guard()&&fresh());
+    const data=await getBytes(r,MAX_FILE);
+    try{ok(fresh());return {file:r.file,id:r.id,cwdStamp:r.cwdStamp,data,fresh,approved};}
+    catch(e){data.fill(0);throw e;}
+  }
+  return Object.freeze({list,read,resolveForResume});
 }

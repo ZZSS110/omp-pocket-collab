@@ -54,12 +54,12 @@ function row(entry) {
 }
 // Synchronous and rooted at the *actual* leaf; an append on a side branch is not a switch.
 // Return just a bounded suffix. No other root, fabricated parent, tool payload or reset is crossed.
-export function projectActiveContext(manager,sessionId) {
+export function projectActiveContext(manager,sessionId,retainedTree=false) {
   need(uuid(sessionId)&&manager?.getSessionId()===sessionId);
   const leaf=manager.getLeafId();need(leaf===null||id(leaf));
   let cursor=leaf,tail=null,used=256,truncated=false;const rows=[],seen=new Set();
   while(cursor!==null){
-    if(seen.size>=MAX_STEPS||rows.length>=MAX_ROWS){truncated=true;break;}
+    if(seen.size>=(retainedTree===true?16384:MAX_STEPS)||rows.length>=MAX_ROWS){truncated=true;break;}
     need(id(cursor)&&!seen.has(cursor));seen.add(cursor);
     const e=manager.getEntry(cursor);
     need(plain(e)&&e.id===cursor&&(e.parentId===null||id(e.parentId))&&e.id!==e.parentId);
