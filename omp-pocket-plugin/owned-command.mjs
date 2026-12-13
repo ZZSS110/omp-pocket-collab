@@ -46,32 +46,35 @@ export async function handleOwnedWorkspaceCommand(cmd,ctx,{open=localManager,rea
  try{
    const manager=open(),old=manager.inspectLocal(),cwd=ctx.cwd,session=()=>ctx.sessionManager?.getSessionId?.(),localSession=session();
    const scopeLabel=scope=>scope==="all"?"已授权所有符合条件历史的原始项目目录":scope==="workspace"?"仅授权专用工作区目录":"未授权普通历史续接";
+   const setupResult=(workspaceAvailable,resumeEnabled)=>setup?Object.freeze({workspaceAvailable,resumeEnabled}):undefined;
    const resumeStatus=scope=>scope==="all"
      ?"已授权指定手机从默认历史库的所有符合条件原始项目目录继续普通 OMP 会话；手机只能选择历史记录，不能自选路径。继续时可能加载项目配置。需同时开启 /pocket history on。"
      :scope==="workspace"
        ?"已授权指定手机从专用工作区目录继续符合条件的普通 OMP 原会话。需同时开启 /pocket history on；要扩大范围请本机运行 /pocket workspace mobile resume all。"
        :"尚未授权普通历史续接。用 /pocket workspace mobile resume on 开启限定工作区范围，或用 /pocket workspace mobile resume all 开启所有符合条件历史原目录；需同时开启 /pocket history on。";
    const grantResume=async all=>{
-     if(!old)return say("请先用 /pocket workspace mobile 开放手机专用工作区。","warning");
+     if(!old){say("请先用 /pocket workspace mobile 开放手机专用工作区。","warning");return setupResult(false,false);}
+     if(setup&&(!setup.here()||!exact(setup.elected,read())||!manager.offered(read()))){say("工作区、手机或本机终端已变化，未授权。","warning");return setupResult(false,false);}
      const archiveState=await archiveReady(ctx);
-     if(archiveState!==true)return say(archiveState==="layout"?"无法验证默认历史库或会话占用锁目录，未授权。此版本不读取其他存储布局。":"默认历史库检查未通过或主机未就绪，未授权。请检查 /pocket status。","warning");
-     const w=read();if(!w)return say("请先 /pocket auto on 选择同账号下已配对的控制手机。","warning");
+     if(archiveState!==true){say(archiveState==="layout"?"无法验证默认历史库或会话占用锁目录，未授权。此版本不读取其他存储布局。":"默认历史库检查未通过或主机未就绪，未授权。请检查 /pocket status。","warning");return setupResult(false,false);}
+     const w=read();if(!w){say("请先 /pocket auto on 选择同账号下已配对的控制手机。","warning");return setupResult(false,false);}
      const prior=manager.archiveScope(w);
-     if(all&&prior==="all")return say("该工作区已授权从所有符合条件的普通 OMP 原始项目目录继续会话；当前范围保持不变。手机仍需 /pocket history on。");
-     if(!all&&prior==="all")return say("该工作区已授权所有符合条件的普通 OMP 原始项目目录；本次保持更宽范围，不会降级。需同时开启 /pocket history on。");
-     if(!all&&prior==="workspace")return say("该工作区已授权从专用工作区目录继续普通 OMP 原会话；扩大范围请本机运行 /pocket workspace mobile resume all。需同时开启 /pocket history on。");
+     if(all&&prior==="all"){say("该工作区已授权从所有符合条件的普通 OMP 原始项目目录继续会话；当前范围保持不变。手机仍需 /pocket history on。");return setupResult(true,true);}
+     if(!all&&prior==="all"){say("该工作区已授权所有符合条件的普通 OMP 原始项目目录；本次保持更宽范围，不会降级。需同时开启 /pocket history on。");return setupResult(true,true);}
+     if(!all&&prior==="workspace"){say("该工作区已授权从专用工作区目录继续普通 OMP 原会话；扩大范围请本机运行 /pocket workspace mobile resume all。需同时开启 /pocket history on。");return setupResult(true,false);}
      const localUI=ctx.ui,terminal=ctx.sessionManager,custom=localUI.custom,localSession=terminal?.getSessionId?.(),workspace=old.workspace;
-     if(typeof localSession!=="string"||localSession.length===0)return say("无法确认本机终端会话，未授权。","warning");
-     const check=()=>interactive()&&ctx.ui===localUI&&localUI.custom===custom&&ctx.sessionManager===terminal&&terminal.getSessionId()===localSession&&manager.inspectLocal()?.workspace===workspace&&exact(read(),w);
-     if(!check())return say("工作区、手机或本机终端已变化，未授权。","warning");
-     if(!await localReview(ctx,w,old,false,null,all?"resumeAll":"resume"))return say("已取消，未授权。");
-     if(await archiveReady(ctx)!==true||!check())return say("默认历史库、主机、工作区、手机或本机终端已变化，未授权。","warning");
+     if(typeof localSession!=="string"||localSession.length===0){say("无法确认本机终端会话，未授权。","warning");return setupResult(true,false);}
+     const check=()=>interactive()&&ctx.ui===localUI&&localUI.custom===custom&&ctx.sessionManager===terminal&&terminal.getSessionId()===localSession&&manager.inspectLocal()?.workspace===workspace&&exact(read(),w)&&(!setup||(setup.here()&&exact(setup.elected,read())));
+     if(!check()){say("工作区、手机或本机终端已变化，未授权。","warning");return setupResult(true,false);}
+     if(!await localReview(ctx,w,old,false,null,all?"resumeAll":"resume")){say("已取消，未授权。");return setupResult(true,false);}
+     if(await archiveReady(ctx)!==true||!check()){say("默认历史库、主机、工作区、手机或本机终端已变化，未授权。","warning");return setupResult(true,false);}
      if(all)manager.enableArchiveResume(w,workspace,true,"all");else manager.enableArchiveResume(w,workspace,true);
      const saved=manager.archiveScope(w);
      if(!check()||(all?saved!=="all":!(["workspace","all"].includes(saved))))return say("无法确认授权范围，请运行 /pocket workspace mobile resume status。","warning");
-     return say(all
+     say(all
        ?"已授权从所有符合条件的普通 OMP 历史原始项目目录继续原会话。受限 OMP 会在原目录运行并可能加载项目配置；手机只能选历史记录，不能自选路径。新建会话仍限专用工作区「"+old.label+"」。手机还需 /pocket history on；撤销请用 /pocket workspace mobile off。"
        :"已授权从专用工作区目录继续普通 OMP 原会话。手机还需获得历史读取权限：/pocket history on；撤销此授权请用 /pocket workspace mobile off。");
+     return setupResult(true,true);
    };
    if(cmd==="workspace mobile status")return say(old?"已授权手机专用工作区「"+old.label+"」；普通历史续接："+scopeLabel(manager.archiveScope(read()))+"。不代表有在线进程。":"未开放手机专用工作区。");
    if(cmd==="workspace mobile resume"||cmd==="workspace mobile resume status")return say(old?resumeStatus(manager.archiveScope(read()))+" 用 /pocket workspace mobile off 撤销。":"未开放手机专用工作区，不能授权普通历史续接。");
@@ -84,8 +87,11 @@ export async function handleOwnedWorkspaceCommand(cmd,ctx,{open=localManager,rea
      return say("已撤销手机专用工作区和其普通历史续接许可。此授权的专用进程将停止；普通桌面 OMP 不受影响。");
    }
    if(cmd!=="workspace mobile")return say("用 /pocket workspace mobile、/pocket workspace mobile status、/pocket workspace mobile resume on|all|status 或 /pocket workspace mobile off。");
-   if(setup&&(!setup.here()||!exact(setup.elected,read())))return;
-   if(setup&&old)return say("保留已有手机专用工作区，本次不更换目录或授权。");
+   if(setup&&(!setup.here()||!exact(setup.elected,read())))return setupResult(false,false);
+   if(setup&&old){
+     if(!manager.offered(read())){say("已有工作区授权与当前选定手机身份不匹配，未保留或扩大授权。","warning");return setupResult(false,false);}
+     say("保留已有手机专用工作区，本次不更换目录或授权。");return setupResult(true,manager.archiveScope(read())==="all");
+   }
    if(old)return say("已授权「"+old.label+"」。想更换目录，请先撤销。");
    if(!await ready(ctx))return say("主机未就绪；请先 /pocket setup，并检查 /pocket status。","warning");
    const w=read();if(!w)return say("请先 /pocket auto on 选择同账号下已配对的控制手机。","warning");
@@ -95,9 +101,9 @@ export async function handleOwnedWorkspaceCommand(cmd,ctx,{open=localManager,rea
    const check=()=>!!stamp&&dirStamp(cwd)===stamp&&(!setup||(setup.here()&&exact(setup.elected,w)))&&interactive()&&session()===localSession&&ctx.cwd===cwd&&exact(read(),w);
    if(!check())return;
    const res=await localReview(ctx,w,null,!!setup,cwd);
-   if(!res)return say(setup?"已跳过手机专用工作区；其他设置继续。":"已取消。");
+   if(!res){say(setup?"已跳过手机专用工作区；其他设置继续。":"已取消。");return setupResult(false,false);}
    if(!validLabel(res.label)||!await ready(ctx)||!check())return say("主机、目录或已选手机变化，未授权。","warning");
-   manager.grant(w,cwd,res.label,check);return say("已向所选手机开放「"+res.label+"」。手机刷新后可进入专用会话，本次未启动任何进程。");
+   manager.grant(w,cwd,res.label,check);say("已向所选手机开放「"+res.label+"」。手机刷新后可进入专用会话，本次未启动任何进程。");return setupResult(true,false);
  }catch{return say("未完成授权操作。请检查 /pocket status；普通桌面会话未作更改。","warning");}
  finally{busy.delete(ctx.ui);}
 }

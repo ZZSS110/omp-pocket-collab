@@ -1,6 +1,24 @@
-# OMP Pocket 主机插件 · 0.6.0-beta.16
+# OMP Pocket 主机插件 · 0.6.0-beta.18
 
 用手机加入电脑上正在运行的原生 OMP 协作会话。手机退出，电脑继续；想留下一段对话在手机上看，也可以单独保存只读快照。服务器只安装一个 OMP Pocket 插件，不需要再安装 OMP Mobile、Node.js 或新的中继。
+
+## 一次配置，日常使用
+
+首次在打算用来新建会话的目录运行 `/pocket setup`，核对手机指纹。按需在向导中确认工作区、普通历史读取和原目录续接。之后这部手机选择主机就会加载会话。更换手机需要重新确认身份和权限。已有手机无需反复运行 `/pocket auto on`。
+
+使用 Linux 默认插件目录和 Bash 时，如果希望新终端里的 `omp` 自动共享，可在确认安装路径后将下行加入自己的 `~/.bashrc`。
+
+```bash
+[[ -r "$HOME/.omp/plugins/node_modules/omp-pocket/omp-pocket-plugin/interactive.bash" ]] && source "$HOME/.omp/plugins/node_modules/omp-pocket/omp-pocket-plugin/interactive.bash"
+```
+
+此设置只影响交互终端的 `omp`、`omp -c`、`omp --continue` 和 `omp --model NAME`。手机可同时加入在线房间。用 `omp-private` 跳过自动协作，保存到默认历史库的普通记录仍受已授予的历史权限管理。已启动的旧会话须在原终端开启协作。主机重启后，首次使用协作启动器可尝试唤醒已配对的后台。
+
+## 在线协作与手机交接
+
+在向导核对手机后，可输入 `COMMANDS` 授权它在支持此功能的新协作房间管理 Goal 和模型。撤销自动协作会让这份权限一起失效。普通消息、只读加入和命令授权相互独立。在线会话中输入 `/` 查看当前命令。`/goal show`、`/goal set 目标`、`/goal pause`、`/goal resume`、`/goal drop` 和 `/model` 使用主机接口。`/goal budget 数值`、`/goal budget off`、`/autoresearch`、`/autoresearch 研究方向` 和 `/autoresearch off` 仅准备桌面草稿，须在电脑确认并回车，不会覆盖已有输入。
+
+手机托管的会话可用 `/desktop` 释放发言权。在电脑的授权工作区打开 `/pocket desktop`，从对应记录取得本机发言权。电脑也能向手机发出交接邀请。托管会话同一时间只有一端能写入，原生 Collab 支持同时发言。
 
 ## 安装或更新
 
@@ -38,7 +56,7 @@
 
 ---
 
-# OMP Pocket host plugin · 0.6.0-beta.16
+# OMP Pocket host plugin · 0.6.0-beta.18
 
 Join the same live native OMP Collab room from your phone without taking over the desktop. A read-only Mobile snapshot is different: it lets the selected phone read text saved by the host, but cannot wake the session, send input or change its model.
 

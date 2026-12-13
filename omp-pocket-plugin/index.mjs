@@ -22,7 +22,7 @@ import {
   getNativeConsentStatus,
   getWorkspaceOwnerWitness,
   grantNativeCollab,
-  setNativeHistoryAccess,
+  setNativeHistoryAccess, setNativeCommandAccess,
   setNativeMobileReadAccess,
   getMobileOwnerWitness,
   enableNativeTrustedPhone,
@@ -60,6 +60,7 @@ const safeErrors = Object.freeze({
 
 export function createPocketExtension({
   desktopDependencies={},host = getHost,ownedWorkspaceCommand=handleOwnedWorkspaceCommand,
+  setupHistoryCommand,
   readConsent = getNativeConsentStatus, readOwnedWitness = getWorkspaceOwnerWitness,
   listRooms = listNativeCollabLocalRooms,
   pick = pickNativeOwnerGrant,
@@ -79,7 +80,6 @@ export function createPocketExtension({
     installContextSource(omp);
     const desktop=createDesktopCommand({host,...desktopDependencies});
     const setup = createPocketSetupHandler({ getHost: host });
-    const wizard = createPocketSetupWizard({login:setup,readConsent,readOwnedWitness,ownedWorkspaceCommand,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint});
     const logout = createPocketLogoutCommand({getHost:host});
     const hostStatus = async (ctx) => {
       try {
@@ -108,6 +108,8 @@ export function createPocketExtension({
         return state?.running === true && state.historySupported === true;
       },
     });
+    const wizard = createPocketSetupWizard({login:setup,readConsent,readOwnedWitness,ownedWorkspaceCommand,
+      setCommands:setNativeCommandAccess,enableHistory:setupHistoryCommand??(ctx=>history("history on",ctx)),archiveReady,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint});
     let sharing = false;
     omp.registerCommand("pocket", {
       description: "OMP Pocket: connect this host or share one native session with a paired phone",

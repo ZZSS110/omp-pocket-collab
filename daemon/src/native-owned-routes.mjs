@@ -6,7 +6,7 @@ const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]
 const validId=(k,v)=>uuid(v)||(k==="session"&&typeof v==="string"&&v[14]==="7"&&uuid(v.slice(0,14)+"4"+v.slice(15)));
 const exact=(o,ks)=>o&&Object.getPrototypeOf(o)===Object.prototype&&Object.keys(o).length===ks.length&&ks.every(k=>Object.hasOwn(o,k));
 const base=["workspace","session","generation"],prefix="omp.mobile.owned.";
-const keys=Object.freeze({list:[],create:["workspace","requestId"],resumeArchive:["workspace","requestId","ref","revision","confirm"],read:base,claim:base,handoff:[...base,"confirm"],desktopOffer:base,acceptDesktopOffer:[...base,"offer","requestId","confirm"],send:[...base,"requestId","text"],wake:[...base,"requestId"],sleep:base,models:base,model:[...base,"requestId","model"],goal:[...base,"requestId","objective","budget"],pauseGoal:[...base,"requestId"]});
+const keys=Object.freeze({list:[],create:["workspace","requestId"],resumeArchive:["workspace","requestId","ref","revision","confirm"],read:base,release:base,claim:base,handoff:[...base,"confirm"],desktopOffer:base,acceptDesktopOffer:[...base,"offer","requestId","confirm"],send:[...base,"requestId","text"],wake:[...base,"requestId"],sleep:base,models:base,model:[...base,"requestId","model"],goal:[...base,"requestId","objective","budget"],pauseGoal:[...base,"requestId"]});
 export const ownedMethods=Object.freeze(Object.keys(keys).map(k=>prefix+k));
 const phase=new Set(["reserved","opening","live","sleeping","uncertain"]);
 const scoped=(p)=>({version:1,workspace:p.workspace,session:p.session,generation:p.generation});
@@ -106,6 +106,13 @@ export function nativeOwnedAdapter({owned,desktop,policy,current,resolveArchive}
       st.tokens.set(key,t);return guarded({...scoped(p),state:"claimed"},()=>live()&&st.tokens.get(key)===t);
     }
     const t=st.tokens.get(key);need(t?.channel===ch);const holds=()=>live()&&st.tokens.get(key)===t;
+    if(op==="release"){
+      need(desktop?.available(w)&&typeof owned.release==="function","native_rpc_disabled");
+      need(holds()&&owned.holdsWriter(w,p,ch,t));
+      owned.release(w,p,ch,t);
+      st.tokens.delete(key);st.catalogs.delete(key);st.offers.delete(key);
+      return guarded({...scoped(p),state:"released"},()=>live()&&!st.tokens.has(key));
+    }
     if(op==="send"){
       const a=await owned.send(w,p,ch,t);need(exact(a,["requestId","status"])&&a.requestId===p.requestId&&["admitted_not_completed","unknown"].includes(a.status),"native_owned_not_ready");
       return guarded({...scoped(p),requestId:a.requestId,status:a.status},holds);

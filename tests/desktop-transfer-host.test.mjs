@@ -23,6 +23,7 @@ function fixture(t){
   async create(w,p,allow){assert.equal(p.workspace,ws);assert(allow());created.set(p.requestId,1);return {version:1,...q,phase:'live'};},
   async claim(w,p,ch,take){assert.equal(take,false);if(!ok(w,p)||lease)throw Object.assign(Error(),{code:'native_owned_busy'});return lease=Object.freeze({channel:ch});},
   async read(w,p,allow){assert(ok(w,p)&&allow());return {version:1,...q,messages:[...msgs],truncated:false};},
+  release(w,p,ch,t){assert(ok(w,p)&&t.channel===ch&&holds(t));lease=null;},
   holdsWriter:(w,p,c,t)=>ok(w,p)&&t?.channel===c&&holds(t),
   async transferDesktop(w,p,old,t,next,allow){assert(ok(w,p)&&t.channel===old);return await swapDesktopSeat({old:t,next,allow,holds,state:async()=>{if(swapHook){const f=swapHook;swapHook=null;f();}return {isStreaming:busy,isSettled:!busy};},commit:n=>lease=n});},
   async send(w,p,ch,t){assert(ok(w,p)&&t.channel===ch&&holds(t));effects++;msgs.push({role:'user',text:p.text},{role:'assistant',text:'fixture reply'});return {requestId:p.requestId,status:'admitted_not_completed'};},
@@ -32,10 +33,10 @@ function fixture(t){
  const opt=auth.loadNativeCollabOwnerOptions({...d,serverUrl:origin,activeDeviceIds:()=>ids.slice(1),channelBinding:p=>({deviceId:p.peerDeviceId,identityKey:keys[ids.indexOf(p.peerDeviceId)],membershipId}),refreshAccount:async()=>true,accountFetch:async href=>{
  const u=new URL(href);assert.equal(u.origin,origin);if(u.pathname.endsWith('/device-memberships'))return Response.json({error:{code:'METHOD_NOT_FOUND',retryable:false}},{status:404});
  const id=u.pathname==='/api/v1/me'?ids[0]:ids.find(x=>u.pathname==='/api/v1/devices/'+x);assert(id);return Response.json({deviceId:id,identityKey:keys[ids.indexOf(id)],role:id===ids[0]?'host':'client',membershipId});}});
- const svc=createNativeCollabRoutes({policy:opt.policy,owned,desktop:transfer,relayOrigin:opt.relayOrigin,runList:async()=>JSON.stringify({version:1,hosts:[]})});t.after(()=>svc.stop());
+ const svc=createNativeCollabRoutes({policy:opt.policy,activeContext:{},owned,desktop:transfer,relayOrigin:opt.relayOrigin,runList:async()=>JSON.stringify({version:1,hosts:[]})});t.after(()=>svc.stop());
  const connect=(n=1)=>createTunnelRouter({port:1,token:'fixture'},Object.assign(async()=>true,{supportsRoomGuard:true}),{peer:{peerDeviceId:ids[n],connectionId:randomUUID()},pocketOwned:true,nativeCollab:svc,current:()=>true});
  const rpc=(c,m,p={})=>c.handle({type:'rpc.request',id:randomUUID(),payload:{method:m,params:p}}),call=(c,m,p)=>rpc(c,'omp.mobile.owned.'+m,p);
- return {root,read,disk,transfer,local:transfer.local,connect,rpc,call,q,ws,effects:()=>effects,created:()=>created.size,advance:()=>elapsed+=91000,hook:f=>swapHook=f,
+ return {commands:enabled=>auth.setNativeCommandAccess({...d,serverUrl:origin,deviceId:ids[1],enabled},auth.getNativeConsentStatus(d)),root,read,disk,transfer,local:transfer.local,connect,rpc,call,q,ws,effects:()=>effects,created:()=>created.size,advance:()=>elapsed+=91000,hook:f=>swapHook=f,
    setBusy:x=>busy=x,revoke:()=>enroll('view'),badAccount:()=>write('server-credentials.json',{...creds,account:'other'})};
 }
 const accept=(v,c,id,x={})=>v.call(c,'acceptDesktopOffer',{...v.q,offer:id,confirm:'accept-desktop-writer',requestId:randomUUID(),...x});
@@ -117,4 +118,31 @@ test('private owner key and actual HTTP dual listeners (no relay or worker launc
  daemon.desktopIncomingOK=localOK;daemon.pocketDesktop.local=local;
  fs.chmodSync(kfile,0o644);assert.throws(()=>readDesktopOwnerKey(root,ident));fs.chmodSync(kfile,0o600);
  const k2=issueDesktopOwnerKey(root,{...ident,startedAt:ident.startedAt+1});assert.notEqual(k2,key);assert.throws(()=>readDesktopOwnerKey(root,ident));assert.equal((await go(ports[0])).status,403);assert.equal(calls,1);
+});
+
+
+test("phone releases only its claimed session and desktop reclaims same generation",async t=>{
+ const v=fixture(t),c=v.connect(),q=v.q,writer=await prep(v,c);
+ await v.local("release",{...q,writer});
+ await good(v.call(c,"claim",q));
+ await good(v.call(c,"send",{...q,requestId:randomUUID(),text:"on mobile"}));
+ await assert.rejects(v.local("claim",q));
+ const result=await good(v.call(c,"release",q));assert.equal(result.state,"released");
+ await denied(v.call(c,"send",{...q,requestId:randomUUID(),text:"stale"}),"PERMISSION_DENIED");
+ const next=await v.local("claim",q);
+ await v.local("send",{...q,writer:next.writer,requestId:randomUUID(),text:"on desktop"});
+ assert.equal(v.effects(),2);assert.equal(v.created(),1);
+});
+
+test("command capability is bound to phone identity and command request requires an active control stream", async t=>{
+ const v=fixture(t),c=v.connect();
+ const caps=async()=> (await good(v.rpc(c,"omp.collab.list"))).capabilities.includes("pocket-live-commands-v1");
+ assert.equal(await caps(),false);
+ v.commands(true);
+ assert.equal(await caps(),true);
+ const body={stream:randomUUID(),requestId:randomUUID(),action:"goal.show",value:""};
+ await denied(v.rpc(c,"omp.collab.command",body),"PERMISSION_DENIED");
+ await denied(v.rpc(c,"omp.collab.command",{...body,action:"raw"}),"INVALID_MESSAGE");
+ v.commands(false);
+ assert.equal(await caps(),false);
 });

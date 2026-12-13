@@ -230,20 +230,25 @@ export function enableNativeTrustedPhone(opts={},displayedStatus){
 // History is an independent opt-in for one exact standing enrollment, never a
 // side effect of an existing room or account grant. Kept separate for beta.5 readers.
 function historyRecord(x){need(exact(x,["version","epoch","standing","scope"])&&x.version===1&&uuid(x.epoch)&&uuid(x.standing)&&uuid(x.scope),"native_consent_storage");return x;}
-const historyPath=(d,mobile=false)=>path.join(d,mobile?"pocket-mobile-read.json":"history.json");
+const historyPath=(d,mobile=false)=>path.join(d,mobile==="commands"?"live-commands.json":mobile?"pocket-mobile-read.json":"history.json");
 function historyScope(d,epoch,rule,c,mobile=false){
   if(!rule)return null;
   try{const h=privateJson(historyPath(d,mobile),historyRecord,c);return h.epoch===epoch&&h.standing===rule.id?h.scope:null;}catch{return null;}
 }
 // A distinct owner decision for snapshots exported to this phone, not the full OMP archive.
 export function setNativeMobileReadAccess(opts={}, shown){return setBoundReadAccess(opts,shown,true);}
+export function setNativeCommandAccess(opts={},shown){return setBoundReadAccess(opts,shown,"commands");}
+export function localCommandScope(opts={}){
+  const {dir}=nativeConsentPaths(opts),w=getWorkspaceOwnerWitness(opts);
+  return w?historyScope(dir,w.epoch,{id:w.standing},undefined,"commands"):null;
+}
 export function setNativeHistoryAccess(opts={},shown){return setBoundReadAccess(opts,shown,false);}
 function setBoundReadAccess(opts,shown,mobile){
   const {dir,relayDir}=nativeConsentPaths(opts),{deviceId,enabled}=opts;need(uuid(deviceId)&&typeof enabled==="boolean");
   return withLock(dir,()=>{
     const x=readConfig(dir),display=displayedConfig(x,shown),w=x.trustedPhone;need(x.hostBinding===readHost(relayDir)&&w?.deviceId===deviceId,"native_consent_changed");
     // The picker is local and must represent the same underlying history ON/OFF revision.
-    const prev=historyScope(dir,x.epoch,w,undefined,mobile);need((mobile?display.mobileScope:display.historyScope)===prev,"native_consent_changed");
+    const prev=historyScope(dir,x.epoch,w,undefined,mobile);need((mobile==="commands"?display.commandScope:mobile?display.mobileScope:display.historyScope)===prev,"native_consent_changed");
     if(!enabled){try{fs.unlinkSync(historyPath(dir,mobile));}catch(e){if(e?.code!=="ENOENT")throw e;}return Object.freeze({enabled:false});}
     assertPocketSignIn(relayDir); const p=readPeers(relayDir).get(deviceId),auth=localAccount(relayDir);
     need(p&&p.binding===w.binding&&display.pins.get(deviceId)===p.binding&&auth&&auth.hostId===privateJson(path.join(relayDir,"device.json"),v=>v.deviceId)&&
@@ -323,14 +328,22 @@ export function getNativeConsentStatus(opts={}) {
   let pins;try{pins=readPeers(relayDir);}catch(e){if(e?.code!=="ENOENT")throw e;pins=new Map();}
   const now=Date.now(),auth=x?localAccount(relayDir):null;
   const scope=x?historyScope(dir,x.epoch,x.trustedPhone):null;
+  const commandScope=x?historyScope(dir,x.epoch,x.trustedPhone,undefined,"commands"):null;
   const mobileScope=x&&historyScope(dir,x.epoch,x.trustedPhone,undefined,true);
-  const result={enabled:!!x,historyEnabled:!!scope,mobileEnabled:!!mobileScope,relayOrigin:x?"ws://127.0.0.1:"+x.port:null,
+  let activeContextEnabled=false;
+  if(x?.trustedPhone){
+    try{
+      const active=privateJson(path.join(dir,"active-text.json"),historyRecord);
+      activeContextEnabled=active.epoch===x.epoch&&active.standing===x.trustedPhone.id;
+    }catch{} // A missing or invalid receipt never establishes existing consent.
+  }
+  const result={enabled:!!x,activeContextEnabled,commandsEnabled:!!commandScope,historyEnabled:!!scope,mobileEnabled:!!mobileScope,relayOrigin:x?"ws://127.0.0.1:"+x.port:null,
     devices:[...pins.values()].map(({id,name,fingerprint})=>({deviceId:id,name,fingerprint})),
     trustedPhone:x?.trustedPhone ? Object.freeze({deviceId:x.trustedPhone.deviceId,access:x.trustedPhone.access,
       paired:!!auth&&auth.refreshUntil>now&&auth.binding===x.trustedPhone.accountBinding&&pins.get(x.trustedPhone.deviceId)?.membershipId===auth.marker&&pins.get(x.trustedPhone.deviceId)?.binding===x.trustedPhone.binding}) : null,
     grants:(x?.grants??[]).filter(g=>g.issuedAt<=now&&g.expiresAt>now&&pins.get(g.deviceId)?.binding===g.binding)
       .map(({deviceId,instanceId,generation,access,expiresAt})=>({deviceId,instanceId,generation,access,expiresAt}))};
-  if(x)pickerProofs.set(result,{historyScope:scope,mobileScope,epoch:x.epoch,revision:x.revision,accountBinding:auth?.binding??null,pins:new Map([...pins].map(([id,p])=>[id,p.binding]))});
+  if(x)pickerProofs.set(result,{historyScope:scope,mobileScope,commandScope,epoch:x.epoch,revision:x.revision,accountBinding:auth?.binding??null,pins:new Map([...pins].map(([id,p])=>[id,p.binding]))});
   return result;
 }
 
@@ -555,6 +568,10 @@ export function loadNativeCollabOwnerOptions(opts={}) {
       b.s.catalog=next;bound(peer);return true;
     },
     isStandingLease(lease){return standingLeases.has(lease);},
+    liveCommandScope(peer){
+      const q=bound(peer);
+      return q?.rule?.access==="control"?historyScope(dir,epoch,q.rule,cache,"commands"):null;
+    },
     activeContextProof(peer,lease){
       if(!standingLeases.has(lease)||lease.peer!==peer)return null;
       const scope=()=>{

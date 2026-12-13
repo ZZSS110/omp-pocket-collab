@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in, per-host-account native Collab RPC. No HTTP routes or public listener.
 import {nativeOwnedAdapter,ownedMethods} from "./native-owned-routes.mjs";
-import { readActiveContext } from "./active-context.mjs";
+import { readActiveContext, sendLiveCommand, validLiveInput } from "./active-context.mjs";
 import { createNativeCollabDiscovery } from "./native-collab-discovery.mjs";
 import { createNativeCollabJoinStreams } from "./native-collab-join-stream.mjs";
 import { createNativeSavedHistory } from "./native-saved-history.mjs";
@@ -12,7 +12,7 @@ const services = new WeakSet();
 export const isNativeCollabRoutes = (value) => services.has(value);
 export const isNativeCollabMethod = (m) =>
   typeof m === "string" && (m === "omp.collab" || (m.startsWith("omp.collab.") || m==="omp.mobile" || m.startsWith("omp.mobile.")));
-const methods = new Set([...ownedMethods,"omp.mobile.history.list","omp.mobile.history.read","omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
+const methods = new Set([...ownedMethods,"omp.mobile.history.list","omp.mobile.history.read","omp.collab.list", "omp.collab.open", "omp.collab.close", "omp.collab.prompt","omp.collab.command","omp.collab.history.list","omp.collab.history.read","omp.collab.context"]);
 const accessOK = (v) => v === "control" || v === "view";
 const obj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const exact = (o, allowed, required = allowed) =>
@@ -432,7 +432,7 @@ export function createNativeCollabRoutes({
             try{const h=await policy.prepareHistory(c.peer);if(h?.ok())archives=h;}catch{/* optional */}
           }
           const resume=ow&&archives&&owned.canResume?.(ow)===true;
-          const capabilities=[...(archives?["pocket-server-directory-v1"]:[]),...(resume?["pocket-resume-archive-v1"]:[]),...(transfer?["pocket-owned-desktop-transfer-v1"]:[]),...(ow?["pocket-owned-sessions-v1",...(typeof owned.controls==="function"?["pocket-owned-models-v1"]:[])]:[]),...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
+          const capabilities=[...(activeContext&&policy.liveCommandScope?.(c.peer)?["pocket-live-commands-v1"]:[]),...(archives?["pocket-server-directory-v1"]:[]),...(resume?["pocket-resume-archive-v1"]:[]),...(transfer&&typeof owned.release==="function"?["pocket-owned-release-v1"]:[]),...(transfer?["pocket-owned-desktop-transfer-v1"]:[]),...(ow?["pocket-owned-sessions-v1",...(typeof owned.controls==="function"?["pocket-owned-models-v1"]:[])]:[]),...(activeContext?["active-text-v1"]:[]),...(mobileWitness?["pocket-mobile-history-v1"]:[])];
           const guard = () => mayList(c) && proofs.every((g) => g.ok()) &&
             (!archives||archives.ok()) && (!ow || ow.ok()) && (!resume || owned.canResume(ow)) && (!transfer || desktop.available(ow)) && (!mobileWitness || (mobile.current() && mobileWitness.ok()));
           if (!guard()) throw fault("native_rpc_denied");
@@ -473,6 +473,25 @@ export function createNativeCollabRoutes({
           }
           throw e;
         }
+      }
+      if(method==="omp.collab.command"){
+        if(!exact(params,["stream","requestId","action","value"])||!uuid(params.stream)||!uuid(params.requestId)||
+           !validLiveInput(params.action,params.value))throw fault("native_rpc_invalid");
+        const op=c.scope,scope=policy.liveCommandScope?.(c.peer);
+        if(!activeContext||!scope||!op||op.access!=="control"||op.stream!==params.stream||!op.proof.ok())throw fault("native_rpc_denied");
+        const witness=policy.activeContextProof?.(c.peer,op.proof.g);
+        const binding=streams.contextBinding(c.peer,params.stream);
+        const valid=()=>current(c)&&c.scope===op&&op.stream===params.stream&&op.proof.ok()&&witness?.ok()&&
+          binding?.access==="control"&&binding.valid()&&policy.liveCommandScope(c.peer)===scope;
+        if(!valid())throw fault("native_rpc_denied");
+        if(c.commanding)throw fault("native_rpc_busy");
+        c.commanding=true;
+        try{
+          const {action,value,requestId,stream}=params;
+          const result=await sendLiveCommand(binding,{action,value,requestId,scope},valid);
+          if(!valid())throw fault("native_rpc_denied");
+          return response({version:1,stream,requestId,action,...result},valid);
+        }finally{c.commanding=false;}
       }
       if(method==="omp.collab.context"){
         if(!exact(params,["stream"])||!uuid(params.stream))throw fault("native_rpc_invalid");

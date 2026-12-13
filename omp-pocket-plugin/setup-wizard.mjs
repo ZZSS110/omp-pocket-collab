@@ -8,8 +8,9 @@ const devices = s => Array.isArray(s?.devices) ? s.devices.filter(safeDevice) : 
 const selected = s => s?.enabled===true && s.trustedPhone?.paired===true &&
   ["view","control"].includes(s.trustedPhone.access) && devices(s).find(d=>d.deviceId===s.trustedPhone.deviceId);
 const same = (a,b) => a && b && a.deviceId===b.deviceId && a.fingerprint===b.fingerprint;
+const sameEnrollment = (a,b) => a && b && ["epoch","standing","device","fingerprint"].every(k=>a[k]===b[k]);
 
-export function createPocketSetupWizard({login,readConsent,readOwnedWitness,ownedWorkspaceCommand,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint}) {
+export function createPocketSetupWizard({login,readConsent,readOwnedWitness,ownedWorkspaceCommand,setCommands,enableHistory,archiveReady,enableAuto,setMobile,saveMobile,inspectShortcut,installShortcut,launchHint}) {
   let busy=false;
   return async (line,ctx) => {
     const ui=ctx?.ui;
@@ -77,6 +78,7 @@ export function createPocketSetupWizard({login,readConsent,readOwnedWitness,owne
       // standing grant for the very same fingerprint is still a different permission.
       const readWitness=()=>readOwnedWitness?.({serverUrl:ticket.origin});
       const elected=here() && typeof ownedWorkspaceCommand==="function" && phone && readWitness();
+      const stillElected=()=>!!elected&&here()&&sameEnrollment(elected,readWitness());
       const stillAuthorized=async()=>{
         if(await ticket.check()!=="ready" || !same(phone,selected(readConsent()))){
           say("连接或授权已变化，已停止设置。请用 /pocket auto status 查看当前权限。","warning");return false;
@@ -84,13 +86,46 @@ export function createPocketSetupWizard({login,readConsent,readOwnedWitness,owne
         return true;
       };
       if(!(await stillAuthorized()))return;
+      if(elected && here() && typeof setCommands==="function" && elected.device===phone.deviceId && elected.fingerprint===phone.fingerprint){
+        const shown=readConsent();
+        if(shown.commandsEnabled===false && shown.activeContextEnabled===true && shown.trustedPhone?.access==="control"){
+          const allow=await ui.input("允许这部手机管理在线会话的 Goal、切换模型、准备自动研究命令？可能产生模型费用。手机指纹 "+phone.fingerprint+"。输入 COMMANDS 允许，回车跳过。");
+          if(allow==="COMMANDS"){
+            if(!(await stillAuthorized())||!stillElected())return;
+            await setCommands({deviceId:phone.deviceId,enabled:true,serverUrl:ticket.origin},shown);
+          }
+        }
+      }
+      let workspaceReview=null;
       if(elected && elected.device===phone.deviceId && elected.fingerprint===phone.fingerprint &&
          here() && await ticket.ownedReady?.()===true){
-        await ownedWorkspaceCommand("workspace mobile",ctx,{read:readWitness,ready:ticket.ownedReady,
+        workspaceReview=await ownedWorkspaceCommand("workspace mobile",ctx,{read:readWitness,ready:ticket.ownedReady,archiveReady,
           setup:{elected,here}});
         if(!(await stillAuthorized()))return;
       }
-      if(typeof setMobile==="function" && await ticket.mobileReady?.()===true){
+      const workspaceAvailable=workspaceReview===true||workspaceReview?.workspaceAvailable===true;
+      const resumeAlready=workspaceReview?.resumeEnabled===true&&readConsent()?.historyEnabled===true;
+      let choseHistoryResume=resumeAlready;
+      if(workspaceAvailable&&!resumeAlready&&typeof enableHistory==="function"&&here()&&stillElected()&&await ticket.ownedReady?.()===true){
+        const archiveStatus=typeof archiveReady==="function"?await archiveReady(ctx):true;
+        if(archiveStatus===true&&await stillAuthorized()&&stillElected()){
+          const choice=await ui.input("可选：开放普通历史并允许从所有符合条件的项目目录继续已释放的会话？继续时可能加载项目配置；新建会话仍限专用工作区。历史读取和续接范围会分别确认。输入 1 开启，回车或 Esc 跳过。");
+          if(choice==="1"){
+            choseHistoryResume=true;
+            if(!(await stillAuthorized()))return;
+            if(!stillElected()){say("手机授权变化，已停止设置。请用 /pocket auto status 核对当前权限。","warning");return;}
+            await enableHistory(ctx);
+            if(!(await stillAuthorized()))return;
+            if(!stillElected()){say("手机授权变化，已停止设置。请用 /pocket auto status 核对当前权限。","warning");return;}
+            if(readConsent()?.historyEnabled===true){
+              const resumed=await ownedWorkspaceCommand("workspace mobile resume all",ctx,{read:readWitness,ready:ticket.ownedReady,archiveReady,setup:{elected,here}});
+              if(!(await stillAuthorized()))return;
+              if(resumed?.resumeEnabled!==true)say("历史读取如已开启会继续保留；全部项目的原历史续接尚未授权。可用 /pocket workspace mobile resume status 检查。","warning");
+            }else say("未开启普通历史读取；未授权普通历史续接。可稍后运行 /pocket history on 和 /pocket workspace mobile resume all。","warning");
+          }
+        }
+      }
+      if(!choseHistoryResume&&typeof setMobile==="function" && await ticket.mobileReady?.()===true){
         const shown=readConsent();
         if(!same(phone,selected(shown))){say("手机身份有变，未设置内置 Mobile。","warning");return;}
         if(shown.mobileEnabled===true){

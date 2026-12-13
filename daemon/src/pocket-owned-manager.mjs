@@ -133,6 +133,11 @@ export function pocketOwnedManager({root,owner,omp,current,liveWitness,mark=()=>
      if(!x||x.owner!==held.owner||x.workspace!==held.workspace||!same(held,x)||!Array.isArray(x.rows)||!x.rows.some(r=>r.sid===sid&&r.generation===held.gen))continue;
      if(live.get(sid)!==held)continue;live.delete(sid);await held.handle.dispose();
     }catch{/* Ambiguous storage/access: freeze writes via standing(); never terminate an unrelated process. */}}},
+  release(w,body,channel,token){
+    const {held}=ready(w,body);
+    need(channel.current()&&token?.channel===channel&&held.handle.holdsWriter(token));
+    held.handle.disconnect(channel);need(!held.handle.holdsWriter(token));
+  },
   async claim(w,body,channel,takeover=false){need(channel.current()&&takeover===false);const {held}=ready(w,body);
    const token=await held.handle.claim(channel,{takeover,expectedGeneration:held.handle.generation});need(channel.current());return token;},
   async controls(w,body,channel,token,verb){

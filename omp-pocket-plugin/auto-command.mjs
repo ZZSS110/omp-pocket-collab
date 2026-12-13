@@ -87,6 +87,12 @@ export function createPocketAutoCommand({readConsent,enableAuto,disableAuto,afte
       const selected = await ui.select("选择可直接加入并发言的手机", options);
       const phone = devices[options.indexOf(selected)];
       if (!phone) return;
+      if(current?.paired===true && current.access==="control" &&
+          current.deviceId===phone.deviceId && state.activeContextEnabled===true){
+        notify("这部手机已获协作发言权，原有权限保持不变。"+(state.historyEnabled===true
+          ?"手机刷新即可查看普通历史。":"需要普通历史时，请在本机运行 /pocket setup。"));
+        return;
+      }
       if (await ui.confirm("给这台手机持续访问权？",pocketGrantDescription(phone)) !== true) return;
       await enableAuto({deviceId:phone.deviceId,access:"control",activeContext:true}, state);
       try {

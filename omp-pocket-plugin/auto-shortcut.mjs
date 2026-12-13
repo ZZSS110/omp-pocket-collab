@@ -71,7 +71,12 @@ async function installed() {
   need(pocketStockBanner(version.stdout), "shortcut_unsupported");
   const listed = await run(omp, ["plugin", "list", "--json"], options);
   const data = JSON.parse(listed.stdout);
-  need(pocketRegistryOwns(data, root), "shortcut_unavailable");
+  if (!pocketRegistryOwns(data, root)) {
+    const link = path.join(homedir(), ".omp", "plugins", "node_modules", "omp-pocket");
+    need(pocketRegistryOwns(data, link), "shortcut_unavailable");
+    const st = fs.lstatSync(link);
+    need(st.isSymbolicLink() && st.uid === uid() && fs.realpathSync(link) === root, "shortcut_unavailable");
+  }
   return {omp, launcher};
 }
 

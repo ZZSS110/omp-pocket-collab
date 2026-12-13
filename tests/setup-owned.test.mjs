@@ -14,7 +14,7 @@ import {pocketOwnedManager} from '../daemon/src/pocket-owned-manager.mjs';
 import {createPocketExtension} from '../omp-pocket-plugin/index.mjs';
 import {handleOwnedWorkspaceCommand} from '../omp-pocket-plugin/owned-command.mjs';
 
-function setup(t,{fresh=false,legacy=false,view=false,archiveReady=true}={}){
+function setup(t,{fresh=false,legacy=false,view=false,archiveReady=true,setupResume=false,mobileReady=false}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pocket-setup-only-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const cwd=path.join(root,'work'),relayDir=path.join(root,'relay'),dir=path.join(root,'consent');
@@ -29,28 +29,42 @@ function setup(t,{fresh=false,legacy=false,view=false,archiveReady=true}={}){
  const readConsent=()=>consent.getNativeConsentStatus(identity),read=o=>consent.getWorkspaceOwnerWitness({...identity,...o}),enroll=a=>consent.enableNativeTrustedPhone({...identity,serverUrl:server,deviceId:ids[1],access:a},readConsent());
  if(!fresh)enroll(view?'view':'control');
  const manager=pocketOwnedManager({root,owner:randomUUID(),omp:'/nonexistent/should-not-run',current:()=>true,liveWitness:read});
- const status={running:true,server,account,paired:true,online:true,nativeReady:true,autoSessionSharingSupported:true,historySupported:true,...(legacy?{}:{ownedWorkspaceSetup:true})};
- let sid=randomUUID(),cmd,grantCalls=0,customCalls=0,flip=null,feed=['\r'],forged=false,asked=0;
- const shown=[],notice=[],ctx={cwd,mode:'tui',hasUI:true,agent:{kind:'main'},sessionManager:{getSessionId:()=>sid},ui:{
-  notify:s=>notice.push(s),async input(prompt){asked++;if(prompt.includes('对应的编号'))return '1';if(prompt.includes('持续访问权'))return 'YES';throw Error('unexpected generic input');},
+ const status={running:true,server,account,paired:true,online:true,nativeReady:true,autoSessionSharingSupported:true,historySupported:true,...(mobileReady?{mobileReadSupported:true}:{}),...(legacy?{}:{ownedWorkspaceSetup:true})};
+ let sid=randomUUID(),cmd,grantCalls=0,customCalls=0,historyCalls=0,flip=null,feed=['\r'],customFeeds=[],forged=false,asked=0;
+ const shown=[],notice=[],inputs=[],ctx={cwd,mode:'tui',hasUI:true,agent:{kind:'main'},sessionManager:{getSessionId:()=>sid},ui:{
+  notify:s=>notice.push(s),async input(prompt){if(prompt.includes('输入 COMMANDS'))return '';asked++;inputs.push(prompt);if(prompt.includes('对应的编号'))return '1';if(prompt.includes('持续访问权'))return 'YES';if(prompt.includes('开放普通历史'))return setupResume?'1':'';if(prompt.includes('内置 Mobile'))return '';throw Error('unexpected generic input');},
   async custom(factory){customCalls++;if(forged)return Object.freeze({confirmed:true,label:'fake'});
+   const active=customFeeds.length?customFeeds.shift():feed;
    let result;const v=factory({requestRender(){}},null,null,r=>result=r);
-   for(const ch of feed){shown.push(v.render(120).join('\n'));v.handleInput(ch);}
+   for(const ch of active){shown.push(v.render(120).join('\n'));v.handleInput(ch);}
    if(flip)flip();return result;}
  }};
- createPocketExtension({host:async()=>({status:async()=>({...status})}),readConsent,readOwnedWitness:read,enableAuto:(choice,s)=>{grantCalls++;return consent.enableNativeTrustedPhone({...identity,...choice},s);},inspectShortcut:async()=>({status:'already'}),
+ const setupHistoryCommand=async()=>{historyCalls++;return consent.setNativeHistoryAccess({...identity,serverUrl:server,deviceId:ids[1],enabled:true},readConsent());};
+ createPocketExtension({host:async()=>({status:async()=>({...status})}),readConsent,readOwnedWitness:read,enableAuto:(choice,s)=>{grantCalls++;return consent.enableNativeTrustedPhone({...identity,...choice},s);},inspectShortcut:async()=>({status:'already'}),setupHistoryCommand,
  ownedWorkspaceCommand:(m,c,o)=>handleOwnedWorkspaceCommand(m,c,{read,...o,archiveReady:async()=>typeof archiveReady==='function'?archiveReady():archiveReady,open:()=>manager})})({registerCommand(name,x){assert.equal(name,'pocket');cmd=x;}});
- return {ctx,cwd,status,manager,read,pin,shown,notice,identity,ids,keys,server,run:m=>cmd.handler(m,ctx),again:()=>cmd.handler('setup',ctx),type:(...s)=>feed=s,after:fn=>flip=fn,
+ return {ctx,cwd,status,manager,read,pin,shown,notice,inputs,identity,ids,keys,server,run:m=>cmd.handler(m,ctx),again:()=>cmd.handler('setup',ctx),type:(...s)=>feed=s,typeQueue:(...s)=>customFeeds=s.map(x=>[...x]),after:fn=>flip=fn,
     reissue:()=>enroll('control'),unpair:()=>put('trusted-peers.json',{schemaVersion:1,peers:[]}),
     changeOrigin:()=>put('server-credentials.json',{...creds,serverUrl:'https://else.invalid'}),changeAccount:()=>put('server-credentials.json',{...creds,account:'different'}),
-    forge:()=>forged=true,switchRoom:()=>sid=randomUUID(),counts:()=>[customCalls,asked,grantCalls],disk:()=>fs.readFileSync(path.join(root,'owned-workspace-v1.json'),'utf8')};
+     forge:()=>forged=true,switchRoom:()=>sid=randomUUID(),counts:()=>[customCalls,asked,grantCalls],identity,readConsent,historyCalls:()=>historyCalls,historyEnabled:()=>readConsent().historyEnabled,disk:()=>fs.readFileSync(path.join(root,'owned-workspace-v1.json'),'utf8')};
 }
 for(const fresh of [true,false])test('registered setup completes once for '+(fresh?'new':'previously enrolled')+' phone, existing authorization never replaced',async t=>{
  const v=setup(t,{fresh});v.type(...'实验室\rMOBILE START\r');await v.again();
  const grant=v.manager.inspectLocal();assert.equal(grant.label,'实验室');assert.deepEqual(v.manager.list(v.read()),{version:1,workspace:grant.workspace,label:'实验室',sessions:[]});
  const visible=v.shown.join('\n');for(const s of [v.cwd,v.pin.fingerprint,'模型','费用','不开放终端','Goal','手机只会看到','直接回车或 Esc 跳过'])assert(visible.includes(s),s);
  assert(!v.notice.join('').includes(v.cwd));const earlier=v.disk();v.ctx.cwd=path.dirname(v.cwd);await v.again();
- assert.equal(v.disk(),earlier);assert.deepEqual(v.counts(),[1,fresh?2:0,fresh?1:0]);
+ assert.equal(v.disk(),earlier);assert.deepEqual(v.counts(),[1,fresh?4:2,fresh?1:0]);
+});
+
+test('setup opt-in enables ordinary history and all-project resume after workspace review, without the snapshot prompt',async t=>{
+ const v=setup(t,{setupResume:true,mobileReady:true});
+ v.typeQueue('工作区\rMOBILE START\r','MOBILE RESUME ALL\r');await v.again();
+ assert.equal(v.historyCalls(),1);assert.equal(v.historyEnabled(),true);assert.equal(v.manager.archiveScope(v.read()),'all');
+ assert(v.inputs.some(x=>x.includes('开放普通历史')));assert(!v.inputs.some(x=>x.includes('内置 Mobile')));
+});
+
+test('setup skips the ordinary history opt-in when no matching workspace was reviewed',async t=>{
+ const v=setup(t);v.type('\x1b');await v.again();
+ assert.equal(v.manager.inspectLocal(),null);assert.equal(v.historyCalls(),0);assert(!v.inputs.some(x=>x.includes('开放普通历史')));
 });
 for(const [name,act,offers] of [
  ['read-only',v=>{},0],['legacy daemon',v=>{},0],['remote extension',v=>v.ctx.mode='rpc',0],['subagent',v=>v.ctx.agent.kind='task',0],
@@ -146,4 +160,15 @@ test('one elected phone: reconnect retires old writer, no implicit claim or repl
  assert.equal(claims,1);assert.equal(effects,1);assert.equal(seat,null);await deny(call(b,'claim',{...q,generation:randomUUID()}),'SESSION_NOT_READY');
  const reacquired=await call(b,'claim',q);good(reacquired);assert.equal(claims,2);assert.equal(effects,1);good(await speak(b));assert.equal(effects,2);
  v.changeAccount();assert(!reacquired[guard]());assert(!directory[guard]());await deny(speak(b),'PERMISSION_DENIED');assert.equal(effects,2);
+});
+
+test('live commands have a separate grant revoked by any new enrollment',async t=>{
+ const v=setup(t),s=v.readConsent(),opts={...v.identity,deviceId:s.trustedPhone.deviceId,enabled:true};
+ assert.equal(consent.localCommandScope(v.identity),null);
+ consent.setNativeCommandAccess(opts,s);
+ assert.ok(consent.localCommandScope(v.identity));
+ assert.equal(v.readConsent().historyEnabled,false);
+ assert.throws(()=>consent.setNativeCommandAccess(opts,s));
+ consent.enableNativeTrustedPhone({...opts,access:"control",activeContext:true},v.readConsent());
+ assert.equal(consent.localCommandScope(v.identity),null);
 });

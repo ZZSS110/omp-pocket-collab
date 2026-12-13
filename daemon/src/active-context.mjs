@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Current live TUI only. Never load a session file or follow a stored path.
 import {pocketRootPath,verifyPocketRuntimeRoot,cleanPocketChildEnv} from "./pocket-layout.mjs";
+import {createLiveCommands} from "./live-commands.mjs";
+import {localCommandScope} from "./native-collab-consent.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {homedir} from "node:os";
@@ -74,6 +76,22 @@ export function projectActiveContext(manager,sessionId,retainedTree=false) {
 }
 
 const opaque=x=>typeof x==="string"&&/^[a-z0-9][a-z0-9-]{7,63}$/u.test(x)&&!/^\d+$/u.test(x);
+export function validLiveInput(action,value){
+  if(typeof value!=="string"||value.length>2000||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)||value.trim()!==value)return false;
+  switch(action){
+    case "goal.set":return value.length>0;
+    case "goal.budget":return value==="off"||/^[1-9]\d{0,8}$/u.test(value);
+    case "autoresearch":return !/^(?:clear|--|reset)/iu.test(value);
+    case "model":return uuid(value);
+    case "models":case "goal.show":case "goal.pause":case "goal.resume":case "goal.drop":return value==="";
+    default:return false;
+  }
+}
+function validateCommand(q){
+  need(exact(q,["v","pid","instanceId","generation","sessionId","access","check","command"])&&q.access==="control"&&q.check===null);
+  const {command,...base}=q;validateQ(base);
+  need(exact(command,["action","value","requestId","scope"])&&uuid(command.scope)&&uuid(command.requestId)&&validLiveInput(command.action,command.value));
+}
 function validateQ(q){
   need(exact(q,["v","pid","instanceId","generation","sessionId","access","check"])&&q.v===1&&pidOK(q.pid)&&
     opaque(q.instanceId)&&Number.isSafeInteger(q.generation)&&q.generation>0&&uuid(q.sessionId)&&
@@ -127,6 +145,7 @@ function line(socket,limit,ms){
 export function installContextSource(omp,{root=defaultRoot(),verifyRoom=verifyStockRoom,env=process.env,pid=process.pid}={}){
   if(typeof omp?.on!=="function"||env.OMP_POCKET_CONTEXT_OWNER_PID!==String(pid)||pid!==process.pid)return;
   let ctx=null,server=null,closed=false,epoch=0,active=0;const nonce=randomUUID();
+  const execute=createLiveCommands(omp),seen=new Set();let commanding=false;
   const revoke=()=>{epoch++;ctx=null;};
   const set=(_ev,c)=>{epoch++;ctx=c?.mode==="tui"&&c?.agent?.kind==="main"&&c?.hasUI===true&&typeof c?.sessionManager?.getEntry==="function"?c:null;};
   // Never open TCP or persist a prompt. Same-owner directory and socket
@@ -134,9 +153,19 @@ export function installContextSource(omp,{root=defaultRoot(),verifyRoom=verifySt
   const activate=(e,c)=>{set(e,c);if(closed||server||!ctx)return;
     let f;try{f=socketPath(root,pid);if(fs.lstatSync(f,{throwIfNoEntry:false}))return;}catch{return;}
     const srv=net.createServer(socket=>{socket.on("error",()=>{});if(!ctx||active>=2){socket.destroy();return;}active++;
-      void (async()=>{try{const q=await line(socket,1024,1500);validateQ(q);need(q.pid===pid);
+      void (async()=>{try{const q=await line(socket,10000,1500);if(q?.command)validateCommand(q);else validateQ(q);need(q.pid===pid);
         const captured=ctx,re=epoch;
         need(captured?.sessionManager.getSessionId()===q.sessionId&&await verifyRoom(q)&&captured===ctx&&re===epoch&&!closed);
+        if(q.command){
+          const valid=()=>!closed&&!socket.destroyed&&ctx===captured&&epoch===re&&captured.sessionManager.getSessionId()===q.sessionId&&localCommandScope()===q.command.scope;
+          need(!commanding&&valid()&&seen.size<4096&&!seen.has(q.command.requestId));
+          commanding=true;seen.add(q.command.requestId);
+          try{
+            const result=await execute(captured,q.command,valid);
+            need(valid());socket.end(JSON.stringify(result)+"\n");
+          }finally{commanding=false;}
+          return;
+        }
         const p=projectActiveContext(captured.sessionManager,q.sessionId);
         const tag=hash(JSON.stringify([nonce,re,q.pid,q.instanceId,q.generation,q.sessionId,q.access,p]));
         const r=q.check===null?{ok:true,tag,rows:p.rows,truncated:p.truncated}:{ok:q.check===tag};
@@ -155,9 +184,9 @@ export function installContextSource(omp,{root=defaultRoot(),verifyRoom=verifySt
   omp.on("agent_start",(e,c)=>{if(!ctx&&!closed)activate(e,c);});
   omp.on("session_shutdown",()=>{revoke();closed=true;if(server){try{server.close();}catch{}server=null;}});
 }
-async function request(q,root){
-  validateQ(q);const f=socketPath(root,q.pid),stamp=socketStamp(f),s=net.connect(f);s.on("error",()=>{});
-  try{const response=line(s,MAX_BYTES+1400,1800);s.once("connect",()=>s.write(JSON.stringify(q)+"\n"));const x=await response;
+async function request(q,root,valid){
+  if(q.command)validateCommand(q);else validateQ(q);const f=socketPath(root,q.pid),stamp=socketStamp(f),s=net.connect(f);s.on("error",()=>{});
+  try{const response=line(s,MAX_BYTES+1400,q.command?14000:1800);s.once("connect",()=>{if(valid&&!valid()){s.destroy();return;}s.write(JSON.stringify(q)+"\n");});const x=await response;
     need(socketStamp(f)===stamp);return x;
   }finally{s.destroy();}
 }
@@ -186,4 +215,18 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
   try{const buf=fs.readFileSync(0);need(buf.length<=1024);const q=JSON.parse(buf.toString("utf8"));validateQ(q);need(digest(q.check));
     const r=await request(q,defaultRoot());if(exact(r,["ok"])&&r.ok===true)fs.writeSync(1,"ok\n");else process.exitCode=1;
   }catch{process.exitCode=1;}
+}
+
+
+export async function sendLiveCommand(binding,command,valid){
+  const q={v:1,pid:binding.pid,instanceId:binding.instanceId,generation:binding.generation,
+    sessionId:binding.sessionId,access:binding.access,check:null,command};
+  need(valid());
+  const result=await request(q,defaultRoot(),valid);
+  need(valid()&&exact(result,["status","text","models"])&&
+    ["ok","busy","blocked","unsupported","staged"].includes(result.status)&&
+    typeof result.text==="string"&&result.text.length<=2000&&Array.isArray(result.models)&&result.models.length<=64&&
+    (command.action==="models"||result.models.length===0)&&
+    result.models.every(m=>exact(m,["ref","label"])&&uuid(m.ref)&&typeof m.label==="string"&&m.label.length<=256));
+  return result;
 }

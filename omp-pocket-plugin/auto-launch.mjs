@@ -214,6 +214,21 @@ const NOTES={
  auto_launch_changed:"检查期间手机授权发生变化；未启动。",
  auto_launch_tty:"请在主机的交互式终端运行；手机没有远程进程启动入口。",
 };
+// A local interactive launch can restore the already enrolled daemon after
+// reboot. Never create an enrollment or request new credentials here.
+export async function ensurePocketHost(getHost,readConsent,cwd){
+  const before=authority(readConsent());
+  let host=await getHost({operation:"status"});
+  const status=await host.status();
+  if(status?.running===false && status.paired===true){
+    need(same(before,authority(readConsent())),"auto_launch_not_enrolled");
+    host=await getHost({operation:"login",cwd});
+  }
+  return async()=>{
+    const s=await host.status();
+    need(s?.running===true&&s.nativeReady===true&&same(before,authority(readConsent())),"auto_launch_not_enrolled");
+  };
+}
 async function main(){
   const raw=process.argv.slice(2);if(raw[0]==="--help"&&raw.length===1){console.log("OMP Pocket: start a local collaborating TUI. Usage: auto-launch.mjs [-- [--continue] [--model MODEL]]");return;}
   need(process.platform==="linux" && process.env.BUN_BE_BUN==="1" && !!process.versions.bun && typeof process.execve==="function","auto_launch_unsupported");
@@ -224,12 +239,11 @@ async function main(){
   const {getNativeConsentStatus}=await import("../daemon/src/native-collab-consent.mjs");
   const readConsent=()=>getNativeConsentStatus();
   const {getHost}=await import("./host-supervisor.mjs");
-  const host=await getHost({operation:"status"});const checked=async()=>{
-    const s=await host.status();need(s?.running===true&&s.nativeReady===true,"auto_launch_not_enrolled");
-  };await checked();
+  const checked=await ensurePocketHost(getHost,readConsent,process.cwd());
+  await checked();
   const plan=await preparePocketAutoLaunch({readConsent,args:ownerArgs});await checked();
   plan.recheck();
-  fs.writeSync(2,"OMP Pocket：此终端接下来运行的 OMP 已选择本机协作。会话切换仍沿用此设置；进入私有项目请退出此进程并用原来的 omp。\n");
+  fs.writeSync(2,"OMP Pocket：已为配对手机开启协作。切换会话仍沿用此设置。仅本地使用请退出后运行 command omp。\n");
   // Replace only THIS new local launcher, retaining its foreground TTY. No
   // terminal handoff, attach, SSH, existing process manipulation or network.
   process.execve(plan.executable,[plan.executable,...plan.argv],{...envForOmp(process.env),OMP_POCKET_CONTEXT_OWNER_PID:String(process.pid)});
